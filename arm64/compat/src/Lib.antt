@@ -1,0 +1,154 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- The original Linux/x86-64 theorem is the x86 specialization of the
+-- platform interface. All obligations are transported field by field.
+-- This checks the factoring of the interface, not an ISA equivalence.
+use Rattle.linux.specs.Executable as Linux
+from Rattle.linux.specs.NewMemory use WaitsForReturn
+from Rattle.linux.specs.Rights use HasRights
+from Rattle.linux.specs.Settings use launched
+from Rattle.linux.specs.Subset use KeepsToSubset
+use RattleArmProof.Backend as Backend
+from RattleArm use arm64
+from RattleBehavior.Behavior use HangingCalls, Source
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Target use x86_64
+from X86.Isa use x86Isa
+from X86User.Abi.Elf use File
+from X86User.Linux.Execve.Loaded use Launch, Launch-valid, loadable
+from X86User.Linux.Host use Host
+from X86User.Linux.Mm.Allocator use Allocator
+from X86User.Machine.Properties use Defined, Reachable, Run, Run-Fair
+from std.Bool use false≢true, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub machine : Host → HangingCalls → Linux.Process → Allocator
+    → Backend.Execution Linux.Process
+machine host hang start allocator =
+    let linux = Linux.linux_with allocator in
+    let world = Linux.outside hang in
+    record {
+      Defined = Defined x86Isa host.config linux world start;
+      Reachable = Reachable x86Isa host.config linux world start;
+      KeepsToSubset = λ source now. KeepsToSubset source.config.uses_avx512 host.config now.machine;
+      HasRights = λ now. HasRights linux now.machine;
+      WaitsForReturn = WaitsForReturn host.config linux world start;
+      Run = Run x86Isa host.config linux world start;
+      state = λ run. run.state;
+      Fair = Run-Fair;
+      NeverKilled = λ run. Linux.IsNeverKilled run.state;
+    }
+
+abbrev pub x86 : Backend.Platform
+x86 = record {
+  target = x86_64;
+  File = File;
+  Host = Host;
+  Launch = Launch;
+  Process = Linux.Process;
+  Allocator = Allocator;
+  Valid = λ _ launch. Launch-valid launch ≡ true;
+  Loadable = λ file launch. loadable file launch ≡ true;
+  HasNoWritableCode = Linux.HasNoWritableCode;
+  launched = launched;
+  IsHost = Linux.IsHost;
+  IsStart = Linux.IsStart;
+  inherited = λ start. Linux.is_open start.machine.kernel;
+  snapshot = Linux.snapshot;
+  machine = machine;
+}
+
+-- The specific Linux kernel and allocator remain quantified in exactly the
+-- same way as the runs field of Linux.IsExecutableOf.
+mod _ (src : Source) (host : Host) (hang : HangingCalls) (start : Linux.Process)
+    (allocator : Allocator) where
+  pub runs_to_upstream :
+      Backend.RunsAs x86 src hang start (machine host hang start allocator)
+      → Linux.RunsAs src host.config hang start (Linux.linux_with allocator)
+  runs_to_upstream runs = record {
+    is_defined = runs.is_defined;
+    keeps_to_subset = runs.keeps_to_subset;
+    has_rights = runs.has_rights;
+    waits_for_return = runs.waits_for_return;
+    follows_table = runs.follows_table;
+    is_explained = runs.is_explained;
+    is_allowed = runs.is_allowed;
+  }
+
+  pub runs_from_upstream :
+      Linux.RunsAs src host.config hang start (Linux.linux_with allocator)
+      → Backend.RunsAs x86 src hang start (machine host hang start allocator)
+  runs_from_upstream runs = record {
+    is_defined = runs.is_defined;
+    keeps_to_subset = runs.keeps_to_subset;
+    has_rights = runs.has_rights;
+    waits_for_return = runs.waits_for_return;
+    follows_table = runs.follows_table;
+    is_explained = runs.is_explained;
+    is_allowed = runs.is_allowed;
+  }
+
+mod _ (src : Source) (file : File) where
+  pub executable_to_upstream : Backend.IsExecutableOf x86 src file → Linux.IsExecutableOf src file
+  executable_to_upstream image = record {
+    loads = image.loads;
+    no_writable_code = image.no_writable_code;
+    locals_size = image.locals_size;
+    locals_need_it = image.locals_need_it;
+    runs = λ host launch hang start safe available begun allocator.
+        runs_to_upstream (launched launch image.locals_size src) host hang start allocator
+          (image.runs host launch hang start safe available begun allocator);
+  }
+
+  pub executable_from_upstream : Linux.IsExecutableOf src file → Backend.IsExecutableOf x86 src file
+  executable_from_upstream image = record {
+    loads = image.loads;
+    no_writable_code = image.no_writable_code;
+    locals_size = image.locals_size;
+    locals_need_it = image.locals_need_it;
+    runs = λ host launch hang start safe available begun allocator.
+        runs_from_upstream (launched launch image.locals_size src) host hang start allocator
+          (image.runs host launch hang start safe available begun allocator);
+  }
+
+mod _ (defaults : RuntimeConfig) (program : Program) (main : FunctionId) (file : File) where
+  pub to_upstream :
+      Backend.IsCompiledFrom x86 defaults program main file
+      → Linux.IsCompiledFrom defaults program main file
+  to_upstream proof = record {
+    is_for_linux = proof.is_for_linux;
+    has_signature = proof.has_signature;
+    is_executable = executable_to_upstream _ file proof.is_executable;
+  }
+
+  pub from_upstream :
+      Linux.IsCompiledFrom defaults program main file
+      → Backend.IsCompiledFrom x86 defaults program main file
+  from_upstream proof = record {
+    is_for_linux = proof.is_for_linux;
+    has_signature = proof.has_signature;
+    is_executable = executable_from_upstream _ file proof.is_executable;
+  }
+
+  -- The conversions also preserve the proof data, including locals_size
+  -- and the proof for every instantiation of the quantified run obligations.
+  pub upstream_roundtrip : (proof : Linux.IsCompiledFrom defaults program main file)
+      → to_upstream (from_upstream proof) ≡ proof
+  unfolding to_upstream from_upstream executable_to_upstream executable_from_upstream
+      runs_to_upstream runs_from_upstream
+  upstream_roundtrip proof = refl
+
+  pub platform_roundtrip : (proof : Backend.IsCompiledFrom x86 defaults program main file)
+      → from_upstream (to_upstream proof) ≡ proof
+  unfolding to_upstream from_upstream executable_to_upstream executable_from_upstream
+      runs_to_upstream runs_from_upstream
+  platform_roundtrip proof = refl
+
+  -- The original x86 theorem cannot certify even one program on this ARM
+  -- target. Its is_for_linux field forces x86_64, which promises threads.
+  pub excludes_arm : program.declarations.target ≡ arm64
+      → Linux.IsCompiledFrom defaults program main file → ⊥
+  excludes_arm here theorem =
+      false≢true (ap (λ target. target.has_threads) (sym here ∙ theorem.is_for_linux.0))

@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Linux/AArch64 process for one synchronous anonymous mapping and exit.
+-- A successful allocation supplies one fresh RW, non-executable 4 KiB page.
+-- The kernel may choose any such address, or any negative errno.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌, ◌%◌, ◌-◌
+use HeapArm.Machine as M
+use HeapArm.Schedule as S
+use RattleArmProof.Backend as B
+use RattleArmProof.Fair as F
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+from RattleArmLinuxProof.Model use target
+from RattleBehavior.Behavior use Snapshot, Status, HangingCalls
+from RattleHeapFair use seen
+from RattleLinuxDescriptors.Table use Descriptors
+from std.Bool use Bool, true, false, false≢true
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, some, none
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+pub record Fresh (file : List ℕ) (l : ELF.Launch) (p : ℕ) : Type 0 where
+  pub aligned : p % 4096 ≡ 0
+  pub nonzero : 4096 ≤ p
+  pub low_half : p + 4096 ≤ 0x1000000000000
+  pub away_code : (p + 4096 ≤ ELF.base) ⊎ (ELF.mapped_end file ≤ p)
+  pub away_stack : (p + 4096 ≤ l.stack_lo) ⊎ (l.stack_hi ≤ p)
+
+pub data Reply (file : List ℕ) (l : ELF.Launch) : Type 0 where
+  grant : (p : ℕ) → Fresh file l p → Reply file l
+  deny : (e : ℕ) → 0 < e → e ≤ 4095 → Reply file l
+
+-- Concretize the Linux return. The only branch on the address tests
+-- bit 63. No magnitude or lower address bits are consumed by the code.
+abbrev pub x0 : {file : List ℕ} {l : ELF.Launch} → Reply file l → ℕ
+x0 (grant p _) = p
+x0 (deny e _ _) = 0x10000000000000000 - e
+
+abbrev pub granted : {file : List ℕ} {l : ELF.Launch} → Reply file l → Bool
+granted reply = ltb (x0 reply) 0x8000000000000000
+
+pub positive : {file : List ℕ} {l : ELF.Launch} (p : ℕ) (proof : Fresh file l p)
+    → granted (grant p proof) ≡ true
+positive p proof = (ltb-eq-true_iff p 0x8000000000000000).1 (omega only proof.low_half)
+
+pub negative : {file : List ℕ} {l : ELF.Launch} (e : ℕ) (lo : 0 < e) (hi : e ≤ 4095)
+    → (granted {file = file} {l = l} (deny e lo hi) ≡ false)
+      × (x0 {file = file} {l = l} (deny e lo hi) < 0x10000000000000000)
+negative e lo hi = ((ltb-eq-false_iff _ 0x8000000000000000).1 (omega only hi), omega only lo)
+
+-- A policy is sampled only once. Every answer it can make is covered.
+abbrev pub Allocator : Type 0
+Allocator = (file : List ℕ) → (l : ELF.Launch) → Reply file l
+
+pub record Task : Type 0 where
+  pub file : List ℕ
+  pub words : List ℕ
+  pub launch : ELF.Launch
+  pub fds : Descriptors
+  pub cpu : M.CPU
+
+abbrev pub begin : L.Host → List ℕ → List ℕ → ELF.Launch → Task
+begin h file words l = record {
+  file = file; words = words; launch = l; fds = h.inherited; cpu = M.initial;
+}
+
+abbrev pub start : L.Host → HangingCalls → List ℕ → ELF.Launch → Task → Type 0
+start h _ file l t = (ws : List ℕ) × (ELF.start file l ≡ some ws) × (t ≡ begin h file ws l)
+
+abbrev pub observe : (Option Bool × Status) → Snapshot
+observe (none, status) = F.blank status
+observe (some ok, status) = seen ok status
+
+abbrev pub snapshot : Task → Snapshot
+snapshot t = observe (M.view t.cpu)
+
+abbrev pub tick : Task → Bool → ℕ → Task
+tick first ok n = record first { cpu = M.at_tick first.words ok n }
+
+abbrev pub reachable : Task → Bool → Task → Type 0
+reachable first ok now = (n : ℕ) × (now ≡ tick first ok n)
+
+abbrev pub rights : Bool → Task → Type 0
+rights ok t =
+    ELF.Loaded t.file t.words × ELF.Environment t.file t.launch
+      × (M.authorized t.words ok t.cpu ≡ true)
+      × (ok ≡ true → (p : ℕ) × Fresh t.file t.launch p)
+
+pub fresh : {file : List ℕ} {l : ELF.Launch} (reply : Reply file l)
+    → granted reply ≡ true → (p : ℕ) × Fresh file l p
+fresh (grant p proof) _ = (p, proof)
+fresh {file} {l} (deny e lo hi) bad =
+    absurd (false≢true (sym (negative {file = file} {l = l} e lo hi).0 ∙ bad))
+
+abbrev pub execution : Task → Bool → B.Execution Task
+execution first ok = record {
+  Defined = (n : ℕ) → M.defined (M.at_tick first.words ok n) ≡ true;
+  Reachable = reachable first ok;
+  KeepsToSubset = λ _ t. M.supported t.words ok t.cpu ≡ true;
+  HasRights = rights ok;
+  WaitsForReturn = (n : ℕ) → M.waits (M.at_tick first.words ok n) ≡ true;
+  Run = S.Run;
+  state = λ r t. tick first ok (r.ticks t);
+  Fair = S.Fair (λ n. (M.at_tick first.words ok n).status);
+  NeverKilled = S.Alive;
+}
+
+abbrev pub machine : L.Host → HangingCalls → Task → Allocator → B.Execution Task
+machine _ _ first a = execution first (granted (a first.file first.launch))
+
+abbrev pub platform : B.Platform
+platform = record {
+  target = target;
+  File = List ℕ;
+  Host = L.Host;
+  Launch = ELF.Launch;
+  Process = Task;
+  Allocator = Allocator;
+  Valid = λ file l. ELF.valid file l ≡ true;
+  Loadable = λ file l. (words : List ℕ) × (ELF.start file l ≡ some words);
+  HasNoWritableCode = L.read_only;
+  launched = λ _ _ src. src;
+  IsHost = L.available;
+  IsStart = start;
+  inherited = λ first. first.fds;
+  snapshot = snapshot;
+  machine = machine;
+}

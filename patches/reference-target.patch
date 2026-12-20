@@ -1,0 +1,76 @@
+diff --git a/rattle/reference/src/Program/Crates.antt b/rattle/reference/src/Program/Crates.antt
+index a4cfe80af..914735bcd 100644
+--- a/rattle/reference/src/Program/Crates.antt
++++ b/rattle/reference/src/Program/Crates.antt
+@@ -8,6 +8,7 @@ from RattleDenotation.Platform use SystemCall
+ from RattleDenotation.Program use Program
+ from RattleLanguage.Limits use CompilationConfig
+ use RattleLanguage.Syntax as Mir
++from RattleLanguage.Target use Target, x86_64
+ from RattleReference.Checks.Layouts use check_layouts
+ from RattleReference.Names.Crates use Crate, add_crate, main_of
+ from RattleReference.Names.Items use EffortConfig, a_function, own_arguments, since
+@@ -16,19 +17,22 @@ from RattleReference.Prelude use
+     List, Option, Result, String, [], for_each, invalid, is_empty, none, not, pure, require,
+     try_flat_map, ◌&&◌, ◌++◌, ◌>>=◌, ◌>>◌, ◌∷◌
+ from RattleReference.Program.Definitions use define
+-from RattleReference.Program.Linking use Compiled, link, no_crates
++from RattleReference.Program.Linking use Compiled, link, link_for, no_crates
+ from RattleReference.Traits use normalize_fully, param_env
+ from RattleReference.Types use leaf, of_scalar, same
+ 
+-abbrev pub compile_crate : Compiled → Crate → Result Compiled
+-compile_crate earlier crate = do
++abbrev pub compile_crate_for : Target → Compiled → Crate → Result Compiled
++compile_crate_for platform earlier crate = do
+   for_each crate.files λ file. require (not (has_forbidden file.1)) "a misleading character"
+   items ← add_crate earlier.items crate
+   own ← try_flat_map (since earlier.items.count items) (define items)
+   let crates : Compiled = record { items = items; definitions = own ++ earlier.definitions }
+-  check_layouts (link (λ _. none) crates).declarations own
++  check_layouts (link_for platform (λ _. none) crates).declarations own
+   pure crates
+ 
++abbrev pub compile_crate : Compiled → Crate → Result Compiled
++compile_crate = compile_crate_for x86_64
++
+ abbrev pub main_id : Compiled → Result Mir.FunctionId
+ main_id crates = do
+   main ← main_of crates.items
+diff --git a/rattle/reference/src/Program/Linking.antt b/rattle/reference/src/Program/Linking.antt
+index 7d4216cb5..8fd6cc201 100644
+--- a/rattle/reference/src/Program/Linking.antt
++++ b/rattle/reference/src/Program/Linking.antt
+@@ -6,7 +6,7 @@
+ from RattleDenotation.Platform use SystemCall
+ from RattleDenotation.Program use Program, no_foreign_code
+ from RattleLanguage.Limits use CompilationConfig
+-from RattleLanguage.Target use x86_64
++from RattleLanguage.Target use Target, x86_64
+ from RattleReference.Encoding.BuiltIn use
+     Definition, built_ins_at, of_code, of_impl, of_static, of_thread_local, of_type
+ from RattleReference.Names.Items use EffortConfig, Id, Items, lang, no_items
+@@ -23,12 +23,12 @@ no_crates limits effort = record { items = no_items limits effort; definitions =
+ abbrev look_up : {A : Type 0} → List Definition → (Definition → Option A) → Option A
+ look_up definitions test = get_elem? (filter_map test definitions) 0
+ 
+-abbrev pub link : (system_calls : String → Option SystemCall) → Compiled → Program
+-link system_calls crates =
++abbrev pub link_for : Target → (system_calls : String → Option SystemCall) → Compiled → Program
++link_for platform system_calls crates =
+     let near = λ (id : Id). crates.definitions ++ built_ins_at (lang crates.items) id in
+     record {
+       declarations = record {
+-        target = x86_64;
++        target = platform;
+         limits = crates.items.limits;
+         types =
+             λ id. look_up (near id) (elim [ of_type own it ↦ only_if (own == id) it | _ ↦ none ]);
+@@ -44,3 +44,7 @@ link system_calls crates =
+       system_calls = system_calls;
+       foreign = no_foreign_code;
+     }
++
++-- Preserve the existing bootstrap's target.
++abbrev pub link : (system_calls : String → Option SystemCall) → Compiled → Program
++link = link_for x86_64

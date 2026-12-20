@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Every nonzero byte is covered. Zero is the initial value for futex wait.
+pub mod Proofs
+mod Literals
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleArmProof.Fair use MayShow, source
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use Behavior, Explanation, HangingCalls, Source
+use RattleThreadFair.Bridge as B
+use RattleThreadFair.Cuts as C
+from RattleThreadFair.Observation use Outcome, ShapeFor
+use RattleThreadMir as M
+
+abbrev pub src : ℕ → Source
+src k = source (M.program_at k) 2 defaults
+
+mod _ (k : ℕ) (positive : 1 ≤ k) (small : k < 256) (result : Outcome) where
+  pub witness : B.Witness (M.program_at k) 2 k result
+  witness = Proofs.pick 255 Literals.table k positive (omega only small) result
+
+  pub may_show : (n : ℕ) → MayShow (src k) (C.canonical_for k result n)
+  may_show = C.may_show_for (M.program_at k) 2 k result witness
+
+  pub explain :
+      (hang : HangingCalls) (b : Behavior) → ShapeFor k b result → Explanation (src k) hang b
+  explain = B.explain (M.program_at k) 2 k result witness

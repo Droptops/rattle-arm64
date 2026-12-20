@@ -1,0 +1,126 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from RattleContractsTests.Io.Cat.Whole. The ARM target has
+-- syscall support but not TLS. Ask only for the capabilities used by cat.
+from RattleArmLinuxProof.Model use target
+from RattleArmLinuxProof.Link use known
+from RattleArmLinuxProof.Counter use with_linux
+from RattleLinux.SystemCalls use linux_calls
+from RattleLanguage.Types use Declarations
+from RattleSep.Statements.Features use HasSystemCalls
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleAssertions.Assertion {0} use Resources
+from RattleContracts.Ambient {0} use with_no_statics
+from RattleContracts.Crate {0} use declares
+from RattleContracts.Forms.RunsMain {0, 0} use RunsMain
+from RattleContracts.Main {0} use
+    Executable, ExecutableProof, InExecutable, IsAdequate,
+    program_for, verified_correct
+from RattleContracts.Theorem {0} use apart, apart_on, no_more, ◌&◌
+from RattleContractsTests.Io.Cat.Calls {0} use core_io, core_proved
+from RattleContractsTests.Io.Cat.Clauses {0} use main_clauses, main_header, main_spec, never_panics
+from RattleContractsTests.Io.Cat.Code use main_id
+from RattleContractsTests.Io.Cat.Proof {0} use cat, cat_proved
+from RattleContractsTests.Support.Files use GoesByFile
+from RattleContractsTests.Support.Harness {0} use
+    portable, may_call_below, no_statics_load, plain_proof
+from RattleContractsTests.Support.Platform {0} use all_prompt
+from RattleDenotation.Platform use SystemCall
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value, int
+from RattleOwnership.Setting {0} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use int_type
+from RattleSep.Memory {0} use every_call
+from RattleSep.Outside use Exchange
+from RattleSep.Signature use HasCall
+from RattleSpecs.Forms.Header {0, 0} use contract_at, read_off
+from RattleSpecs.Proofs.SepAssertion {0} use comm, forget, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepDerived {0} use on_left
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, for_each_beside, give
+from RattleSpecs.Proofs.SepScript {0} use entailed
+from RattleSpecs.SystemCalls use fills_bytes, returns_count, sends_bytes, takes_u32
+from RattleTriples.Outside use Outside
+from RattleTypes.Lifetime use ⊑_refl
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift
+from std.Option use Option
+from std.Path use refl, subst, ◌≡◌
+
+abbrev status : ℕ → Value
+status n = int u8 (pos n)
+
+abbrev Allowed : List Exchange → Type 0
+Allowed io = Lift {0, 0} (main_clauses.always tt [] io)
+
+abbrev Returns : Value → List Exchange → Type 0
+Returns v io = Lift {0, 0} ((n : ℕ) × (v ≡ status n) × main_clauses.ensures tt [] n io)
+
+abbrev pub HasIo : Target → (String → Option SystemCall) → Type 0
+HasIo target table =
+    HasCall target table "read" (returns_count [ takes_u32, fills_bytes ])
+    × HasCall target table "write" (returns_count [ takes_u32, sends_bytes ])
+
+abbrev CoreNeeds : Target → Outside → (String → Option SystemCall) → Type 0
+CoreNeeds target outside table = HasIo target table × GoesByFile outside
+
+abbrev pub copying : Executable
+copying = record (with_linux (portable (target, known.valid)
+    [ core_io, cat ] main_id (int_type u8) never_panics.fold λ _. ⊥)) {
+  protocol = every_call Allowed;
+  Returns = Returns;
+}
+
+abbrev NeedsCalls : Declarations → Type 0
+NeedsCalls D = HasSystemCalls ⦃D = D⦄
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (available : HasIo target linux_calls) (inside : InExecutable copying) where
+  has_io : CoreNeeds S.declarations.target S.machine.outside S.machine.system_calls
+  has_io =
+      subst (λ (it : Target × Outside × (String → Option SystemCall)). CoreNeeds it.0 it.1 it.2)
+        {x = (target, all_prompt, linux_calls)}
+        {y = (S.declarations.target, S.machine.outside, S.machine.system_calls)}
+        (λ i. ((inside.declarations i).target, (inside.claims i).outside, inside.system_calls i))
+        (available, refl)
+
+  runs_main : RunsMain copying
+  runs_main = record {
+    contract = contract_at (main_header Allowed) 0;
+    declared = declares inside.sees.1.0 (read_off (main_spec Allowed) 0 refl);
+    picked = λ _ _. (tt, []);
+    signature = refl;
+    credits = 0;
+    fits = λ _ _. (refl, ⊑_refl, (refl, tt), may_call_below never_panics.fold);
+    pre = λ _ _. entailed (comm _ _ ⨾ mono forget (give (refl, λ _ kept. record { lower = kept })));
+    post = λ _ _ _. for_each λ n.
+        for_each_beside _ _ λ e.
+          second _ ⨾ for_each λ z. choosing _ (z.0, record { lower = (n, e, z.1) }) (on_left _);
+  }
+
+  proof : ExecutableProof copying
+  proof =
+      plain_proof inside refl
+        (apart_on (λ D _ g table. CoreNeeds D.target g.outside table × NeedsCalls D)
+            (with_no_statics inside.ambient)
+            (has_io, subst NeedsCalls inside.declarations (record { it = refl })) no_more
+            λ R S _ pair.
+              let instance calls = pair.0.1 in
+              core_proved ⦃R = R⦄ ⦃S = S⦄ (record { call = (pair.0.0.0).0; by_file = pair.0.0.1 })
+                (record { call = (pair.0.0.0).1; by_file = pair.0.0.1 }),
+          (apart (inside.sees.0 & inside.sees.1.0 & no_more)
+            λ R S _ core self. cat_proved ⦃R = R⦄ ⦃S = S⦄ core self,
+          tt))
+        runs_main
+
+-- For input of any length, even endless.
+pub cat_is_correct : HasIo target linux_calls → IsAdequate copying
+cat_is_correct available = verified_correct copying (record {
+  no_clash = refl;
+  loads = no_statics_load (program_for copying) refl;
+  may_be_silent = record { lower = ([], (refl, refl)) };
+  proof = λ ⦃R⦄ ⦃S⦄ inside. proof available inside;
+})

@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Image
+pub mod Machine
+pub mod Join
+pub mod Loop
+pub mod Create
+pub mod Shared
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from std.List use List
+from std.Path use ap, refl, ◌≡◌
+from native.List use get_or
+
+abbrev pub null_state : List Loop.Reply → Loop.Reply → Machine.CPU
+null_state es last = Loop.finish (Loop.joined_state Loop.skip es) 0 last
+
+abbrev pub Normal : Machine.CPU → Type 0
+Normal c = (c.status ≡ Machine.boundary) × (c.pc ≡ Join.back) × (c.reg 0 ≡ 0)
+    × (c.reg 31 ≡ Join.stack) × (c.ram Join.tid ≡ 0xffffffff)
+
+pub record NullJoin : Type 0 where
+  pub fast : Normal (Join.ready 0 0)
+  pub retry : (es : List Loop.Reply) (last : Loop.Reply) → Loop.Joined Loop.skip es 0 last
+  pub returned : (es : List Loop.Reply) (last : Loop.Reply) → Normal (null_state es last)
+
+
+normal : (es : List Loop.Reply) (last : Loop.Reply) → Normal (null_state es last)
+normal es last =
+    let ok = Loop.joined_null es last in
+    let at : ℕ → List (ℕ × ℕ) → ℕ = λ i xs. (get_or xs i (0, 1)).1 in
+    (ok.1, ok.0, ap (at 0) ok.2, ap (at 13) ok.2, ap (at 0) ok.3)
+
+pub null_join : NullJoin
+null_join = record {
+  fast = (refl, refl, refl, refl, refl);
+  retry = Loop.joined_null;
+  returned = normal;
+}
+
+pub record Checked : Type 0 where
+  pub null_result : NullJoin
+  pub clone3 : (arg : ℕ) → Create.Request (Create.attempt arg)
+  pub worker : (ptr arg answer : ℕ) → Create.Child ptr arg answer
+  pub stalled : (slot : Loop.Slot) (es : List Loop.Reply)
+      → Loop.Pending slot (Loop.joined_state slot es)
+  pub combined : (slot : Loop.Slot) (arg answer : ℕ) (es : List Loop.Reply)
+      (final : Loop.Reply) → Shared.Result slot arg answer es final
+
+pub checked : Checked
+checked = record {
+  null_result = null_join;
+  clone3 = Create.request;
+  worker = Create.child_run;
+  stalled = λ slot es. Loop.repeated slot (Join.wait (Loop.pointer slot)) es (Loop.entered slot);
+  combined = Shared.joins;
+}
+
+pub job : (v : ℕ) (es : List Loop.Reply) (last : Loop.Reply)
+    → Normal (Shared.job_state v es last) × ((Shared.job_state v es last).ram (Join.dest - 8) ≡ v)
+job v es last =
+    let ok = Shared.job_completed v es last in
+    let at : ℕ → List (ℕ × ℕ) → ℕ = λ i xs. (get_or xs i (0, 1)).1 in
+    ((ok.1, ok.0, ap (at 0) ok.2, ap (at 13) ok.2, ap (at 0) ok.3), Shared.job v es last)

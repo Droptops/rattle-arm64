@@ -1,0 +1,104 @@
+v8 replay extract  ASUS-GX10
+Original log SHA256 93cb77e81d598ad968939a3f522db8bf16d25f46d125275db80c823ed4cd8116  gx-verify8.log
+2026-12-18T16:08:22-07:00
+Linux 7.0.0-1027-nvidia aarch64
+f51abc0ccebaaad1ab8c1b3ef3f3bd6d88ccad003baee417794b24280a62c5a7  antt
+47dbbd7a912ef71f1b4f023f9b61a1be609c8b1dcb4e00bab51ab78bae9efac1  antt-core
+6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e  libc.so.6
+
+Running flow
+kernel: new
+kernel: proved
+checked: 45062 items
+"ArmFlow.Certificate.compiled" : (n : "Prim.Native.Nat.ℕ") → "Prim.Native.Nat.◌<◌" (\nat 0) n → "Prim.Native.Nat.◌<◌" n (\nat 4294967296) → "ArmFlow.Certificate.IsCompiledFrom" n ("ManyArm.Image.emit" n)
+PASS both kernels, no previous target compilation or behavior certificate in selected dependencies
+PASS rejected change to Packets.previous (TypeMismatch): b.p.src (b.f (suc i)) ≡ b.f i -> b.p.src (b.f (suc i)) ≡ b.f (suc i)
+PASS rejected change to Packets.reads (TacticRefused): (floor ≤ b.p.observed r) -> (floor ≡ b.p.observed r)
+PASS rejected change to Packets.reads (TacticRefused): (b.p.observed r ≤ w) -> (b.p.observed r ≡ w)
+PASS rejected change to Step.prior (TypeMismatch): → v ≡ p.word -> → v ≡ suc p.word
+PASS rejected change to Step.correct (TypeMismatch): update p acquire v = record p { seen = v -> update p acquire v = record p { seen = suc v
+PASS rejected change to Step.correct (TypeMismatch): update p atomic v = record p { word = v -> update p atomic v = record p { word = suc v
+PASS rejected change to Schedule.increases (TypeMismatch): ≤ phase (suc t) -> < phase (suc t)
+PASS rejected change to Observation.terminal (TypeMismatch): (u : ℕ) × ((t : ℕ) → u ≤ t -> (u : ℕ) × ((t : ℕ) → 0 ≤ t
+PASS rejected change to Certificate.compiled (TypeMismatch): IsCompiledFrom n (E.emit n) -> IsCompiledFrom n (E.emit 2)
+PASS rejected change to Witness.last (TypeMismatch): src (suc w) ≡ v -> src (suc w) ≡ w
+PASS rejected change to Embed.lag (TypeMismatch): lag : T.Legal (example 0) -> lag : T.Legal (example 2)
+PASS rejected change to Embed.leap (TypeMismatch): leap : T.Legal (example 0) T.acquire 2 -> leap : T.Legal (example 0) T.acquire 3
+PASS 28 axiom-free kernel reports and 12 rejected changes
+
+Running arm
+Capture SHA256 142ef708818a4dd19a647c6f2cc3e478595fadbce5572095f0023abe6c47ed40
+ASUS-GX10 7.59, Rev: exported c5040e8b7de20a68d9e0ee67e950013d85c1747fd63983faf9ce830651cfef1b
+Graph inventory 90 programs 1014 executions
+Extracted edges {'po': 5184, 'rf': 4768, 'fr': 3308, 'co': 3476, 'ob': 29557, 'rmw': 1518}
+Tables 530 classification proposed {'serial': 979, 'weak': 35} source dde2af94060c7589b0aac876994bbc6c97c01545c4bc405c08047fc3a9d860d4
+kernel: new
+kernel: proved
+checked: 7501 items
+native extensions enabled: nat; items that took an answer from native code: 3886
+PASS 1067 axiom-free roots in both kernels 1014 accepted projections {'serial': 979, 'weak': 35}
+PASS rejected tied write ranks
+PASS rejected missing external co
+PASS rejected out-of-range rf
+PASS rejected wrong read value
+PASS rejected wrong read address
+PASS rejected missing external rf
+PASS rejected missing RMW order
+PASS rejected missing external fr
+PASS rejected reflexive ob
+PASS rejected invented release-acquire ordering
+PASS rejected invented serial witness
+PASS 11 negative controls
+
+Running mir
+kernel: new
+kernel: proved
+checked: 10573 items
+PASS both kernels, no previous compilation or behavior certificate in selected dependencies
+kernel: new
+kernel: proved
+checked: 43863 items
+PASS both kernels, no previous compilation or behavior certificate in selected dependencies
+PASS rejected change to Scheduler.descend (TypeMismatch): p.rank y d < p.rank x d -> p.rank y d ≤ p.rank x d
+PASS rejected change to Scheduler.descend (TypeMismatch): s.grants e (p.focus x d) -> s.grants e (p.focus y d)
+PASS rejected change to Scheduler.forward (TypeMismatch): → p.clear y k ≡ true -> → p.clear x k ≡ true
+PASS rejected change to Scheduler.eventually (TypeMismatch): eventually t = terminate (rank t) t omega -> eventually t = terminate (rank 0) 0 omega
+PASS rejected change to Local.preserve (TypeMismatch): m.touches e k id ≡ false -> m.touches e k id ≡ true
+PASS rejected change to Local.next (TypeMismatch): view e 0 ≡ boundary x -> view e 0 ≡ boundary y
+PASS rejected change to Local.recurs (TypeMismatch): S.thread id) fair t -> S.thread 0) fair t
+PASS rejected change to Local.recurs (TypeMismatch): S.visibility k) fair 0 -> S.visibility 0) fair 0
+PASS rejected change to Local.model (TypeMismatch): m.update (r.step pt.tick) pt.slot; -> m.update (r.step pt.tick) 0;
+PASS rejected change to Compile.path (TypeMismatch): sys.state r (suc t) -> sys.state r t
+PASS rejected change to Compile.compiled (TypeMismatch): B.IsCompiledFrom p cfg prog main file -> B.IsCompiledFrom p cfg prog (suc main) file
+PASS rejected change to Queue.respond (TacticRefused): k - x.watermark -> x.watermark - k
+PASS rejected change to Queue.respond (TypeMismatch): y.delay i ≤ x.delay i -> y.delay i ≤ suc (x.delay i)
+PASS rejected change to Queue.respond (TypeMismatch): publish = ltb x.watermark y.watermark -> publish = leb x.watermark y.watermark
+PASS rejected change to Queue.inspect (TypeMismatch): refused_threads = denied (M.trace_of x.state) -> refused_threads = 0
+PASS rejected change to Queue.occurred (TypeMismatch): selected (some (who, _)) i = eqb who i -> selected (some (who, _)) i = eqb who 0
+PASS rejected change to Replay.replay (TypeMismatch): front x used (timeline rest (usage_after src.config (F.mover e) used)) -> front x used (timeline rest used)
+PASS rejected change to Replay.extend (TypeMismatch): front _ _ tail (suc t) = tail t -> front _ _ tail (suc t) = tail (suc t)
+PASS rejected change to Replay.extend (TypeMismatch): time = suc h.time -> time = h.time
+PASS rejected change to Replay.suffix (TypeMismatch): end = task final shown used delays -> end = λ _. task final shown used delays 0
+PASS rejected change to Examples.success (TypeMismatch): Hit 42 [] -> Hit 41 []
+PASS rejected change to Examples.denied (TypeMismatch): Hit 2 [ spawn_refused 0 ] -> Hit 2 [ spawn_refused 1 ]
+PASS 26 axiom-free kernel reports and 22 rejected changes
+
+Running pthread
+Pinned libc.so.6 6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e build bdc1d7ba27eca48615c2a0dd25de151c9cdd1ef0
+Verified debug symbol addresses 3750f90e1fb7d3c18faa641830cddf16bb3daf24218cc40a438e284b02eb7e38
+SHA256 acbd0ca94f12b04633d39e6b835b2b9762d5de78ff75defd04ef0fafc270232d generated Image.antt
+SHA256 f665d49d238b574b4c95b9017497de7afd16fbdc71f1cf392b74eb8f1f4b5291 generated ExtraImage.antt
+kernel: new
+kernel: proved
+checked: 5914 items
+PASS 37 glibc AArch64 path results checked by both kernels, no theorem axioms
+PASS rejected legacy-call in enosys
+PASS rejected oom-return in oom
+PASS rejected deadlock-return in deadlock
+PASS rejected detached-return in detached
+PASS rejected footprint in private_writes
+PASS rejected tid in asks
+PASS rejected lost-wake in mismatch
+PASS native fast, delayed EAGAIN, blocked, free race, retries, error and fallback probes
+PASS v8 graph-backed counter, projected graphs, interleavings and pthread probes
+2026-12-18T16:09:10-07:00

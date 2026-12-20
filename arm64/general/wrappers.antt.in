@@ -1,0 +1,267 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Executable wrappers for one successful job, initially empty registry.
+-- External calls resume under their indicated ABI contracts.
+use GlibcJoin as G
+use GlibcJoin.Join as J
+use GlibcJoin.Machine as M
+use GlibcJoin.Create as C
+use GlibcJoin.Loop as L
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌
+from native.Bool use leb
+from std.Bool use Bool, true, false
+from native.List use get_or
+from std.Path use subst, sym, ap, ◌∙◌
+-- INSERT TRANSLATION
+
+abbrev lookup : ℕ → ℕ → List ℕ → ℕ
+lookup pc start words = cond (eqb (pc % 4) 0)
+    (cond (leb start pc) (get_or words ((pc - start) / 4) 0) 0) 0
+
+abbrev fetch : ℕ → ℕ
+fetch pc = cond (leb joinPC pc) (lookup pc joinPC joinText)
+    (cond (leb spawnPC pc) (lookup pc spawnPC spawnText)
+    (cond (leb callbackPC pc) (lookup pc callbackPC callbackText)
+    (lookup pc pltPC pltText)))
+
+abbrev step : M.CPU → M.CPU
+step c =
+    let w = fetch c.pc in
+    let next = M.jump c (c.pc + 4) in
+    -- BR X17 and LDR X19,[X20,#56]! are specific to these veneers/wrappers.
+    cond (eqb w 0xd61f0220) (M.jump c (c.reg 17))
+      (cond (eqb w 0xf8438e93)
+        (let a = c.reg 20 + 56 in M.put (M.put next 20 a) 19 (c.ram a))
+        (M.execute next c.pc w))
+
+abbrev run : ℕ → M.CPU → M.CPU
+run zero c = c
+run (suc n) c = elim c.status [
+  | M.live ↦ run n (step c)
+  | _ ↦ c
+]
+
+abbrev address : ℕ
+address = J.dest - 32
+
+abbrev result : ℕ
+result = J.dest - 8
+
+abbrev loaded : M.CPU
+loaded =
+    let c = M.put (J.base spawnPC) 31 0x4e0000 in
+    let c = M.store c got_calloc 0x97840 in
+    let c = M.store c got_pthread_create 0x85940 in
+    let c = M.store c got_pthread_mutex_lock 0x889d0 in
+    let c = M.store c got_pthread_mutex_unlock 0x8a554 in
+    let c = M.store c got_pthread_join 0x86ff0 in
+    let c = M.store c got_pthread_self 0x8c670 in
+    M.store (M.store c got_free 0x96d20) addr_next_id 1
+
+abbrev back : M.CPU → ℕ → M.CPU
+back c v = M.resume c (c.reg 30) v
+
+abbrev At : M.CPU → ℕ → Type 0
+At c loc = (c.status ≡ M.live) × (c.pc ≡ loc)
+
+abbrev Restored : M.CPU → Type 0
+Restored c = (c.reg 31 ≡ 0x4e0000) × (c.reg 29 ≡ 0x80001d) ×
+    (c.reg 19 ≡ 0x800013) × (c.reg 20 ≡ 0x800014) × (c.reg 21 ≡ 0x800015) ×
+    (c.reg 22 ≡ 0x800016) × (c.reg 23 ≡ 0x800017) × (c.reg 24 ≡ 0x800018)
+
+mod _ (key arg : ℕ) where
+  abbrev alloc : M.CPU
+  alloc = run 13 (M.put (M.put loaded 0 key) 1 arg)
+  abbrev lock : M.CPU
+  lock = run 13 (back alloc address)
+  abbrev create : M.CPU
+  create = run 15 (back lock 0)
+  abbrev unlock : M.CPU
+  unlock = run 14 (back (M.store create J.dest J.pd) ((C.parent address).reg 0))
+  abbrev spawned : M.CPU
+  spawned = run 7 (back unlock 0)
+
+  pub spawning : At alloc 0x97840 × (alloc.reg 0 ≡ 1) × (alloc.reg 1 ≡ 48)
+      × At lock 0x889d0 × (lock.reg 0 ≡ addr_mutex)
+      × At create 0x85940 × (create.reg 0 ≡ J.dest) × (create.reg 1 ≡ 0)
+      × (create.reg 2 ≡ C.callback) × (create.reg 3 ≡ address)
+      × (create.ram address ≡ key) × (create.ram (address + 8) ≡ arg)
+  spawning = ((refl, refl), refl, refl, (refl, refl), refl, (refl, refl),
+      refl, refl, refl, refl, refl, refl)
+
+  pub registry : At unlock 0x8a554 × (unlock.reg 0 ≡ addr_mutex)
+      × At spawned J.back × (spawned.reg 0 ≡ 1)
+      × (spawned.ram addr_next_id ≡ 2) × (spawned.ram addr_workers ≡ address)
+      × (spawned.ram (address + 16) ≡ 1) × (spawned.ram (address + 40) ≡ 0)
+      × (spawned.ram J.dest ≡ J.pd) × Restored spawned
+  registry = ((refl, refl), refl, (refl, refl), refl, refl, refl, refl, refl, refl,
+      (refl, refl, refl, refl, refl, refl, refl, refl))
+
+  abbrev locking : M.CPU
+  locking = run 13 (M.jump spawned joinPC)
+  abbrev self : M.CPU
+  self = run 12 (back locking 0)
+  abbrev unlink : M.CPU
+  unlink = run 11 (back self J.self)
+  abbrev waiting : M.CPU
+  waiting = run 8 (back unlink 0)
+
+  pub joining : At locking 0x889d0 × (locking.reg 0 ≡ addr_mutex)
+      × At self 0x8c670 × At unlink 0x8a554 × (unlink.reg 0 ≡ addr_mutex)
+      × (unlink.ram addr_workers ≡ 0) × At waiting 0x86ff0
+      × (waiting.reg 0 ≡ J.pd) × (waiting.reg 1 ≡ 0)
+  joining = ((refl, refl), refl, (refl, refl), (refl, refl), refl, refl,
+      (refl, refl), refl, refl)
+
+  -- Project job fields from the parent into the child's address space.
+  abbrev entered : M.CPU
+  entered = let c = C.worker (waiting.reg 1) (create.reg 3) in
+      M.resume (M.store (M.store c address (waiting.ram address))
+        (address + 8) (waiting.ram (address + 8))) c.pc (c.reg 0)
+
+  abbrev dispatching : M.CPU
+  dispatching = run 6 entered
+
+  pub forward : At entered callbackPC × At dispatching (0x880000 + 4 * layout.dispatch)
+      × (dispatching.reg 0 ≡ key) × (dispatching.reg 1 ≡ arg)
+      × (D.run layout.dispatch observed.workers (dispatching.reg 0) (dispatching.reg 1)
+        ≡ D.route layout.addresses layout.jobs key arg)
+  forward = ((refl, refl), (refl, refl), refl, refl, routes key arg)
+
+  abbrev completed : ℕ → M.CPU
+  completed v = run 6 (back dispatching v)
+
+  pub returned : (v : ℕ) → let c = completed v in
+      At c 0x857bc × (c.reg 0 ≡ 0) × (c.ram result ≡ v) ×
+      (c.reg 31 ≡ entered.reg 31) × (c.reg 19 ≡ entered.reg 19)
+      × (c.reg 29 ≡ entered.reg 29) × (c.reg 30 ≡ entered.reg 30)
+  returned v = ((refl, refl), refl, refl, refl, refl, refl, refl)
+
+  abbrev freeing : ℕ → ℕ → M.CPU
+  freeing rc v = run 8 (back (M.store waiting result v) rc)
+  abbrev finished : ℕ → ℕ → M.CPU
+  finished rc v = run 5 (back (freeing rc v) 0)
+
+  pub release : (v : ℕ) → At (freeing 0 v) 0x96d20 × ((freeing 0 v).reg 0 ≡ address)
+      × At (finished 0 v) J.back × Restored (finished 0 v) × ((finished 0 v).reg 0 ≡ v)
+  release v = ((refl, refl), refl, (refl, refl),
+      (refl, refl, refl, refl, refl, refl, refl, refl), refl)
+
+  -- Feed back the actual result cell from the callback and the return
+  -- code and cell obtained after the libc futex loop. The only inputs
+  -- here are the application answer and a finite sequence of kernel replies.
+  abbrev after : ℕ → List L.Reply → L.Reply → M.CPU
+  after v es last = let s = G.Shared.job_state ((completed v).ram result) es last in
+      finished (s.reg 0) (s.ram result)
+
+  pub roundtrip : (v : ℕ) (es : List L.Reply) (last : L.Reply) →
+      let c = after v es last in
+      At c J.back × Restored c × (c.reg 0 ≡ v)
+  roundtrip v es last =
+      let cell = (completed v).ram result in
+      let ok = G.job cell es last in
+      let moves : after v es last ≡ finished 0 v =
+          λ i. finished (ok.0.2 i) ((ok.1 ∙ (returned v).2) i) in
+      let end = release v in
+      subst (λ c. At c J.back × Restored c × (c.reg 0 ≡ v))
+          (sym moves) (end.2, end.3, end.4)
+
+  abbrev oom : M.CPU
+  oom = run 7 (back alloc 0)
+  abbrev retry : M.CPU
+  retry = run 8 (back create 11)
+  abbrev abandon : M.CPU
+  abandon = run 7 (back retry 0)
+  abbrev failed : M.CPU
+  failed = run 7 (back abandon 0)
+
+  pub errors : At oom J.back × (oom.reg 0 ≡ 0) × Restored oom
+      × At retry 0x8a554 × (retry.reg 0 ≡ addr_mutex)
+      × At abandon 0x96d20 × (abandon.reg 0 ≡ address)
+      × At failed J.back × (failed.reg 0 ≡ 0) × (failed.ram addr_workers ≡ 0)
+      × (failed.ram addr_next_id ≡ 1) × Restored failed
+      × At (run 2 (back waiting 22)) faultPC × At (run 3 (back self J.pd)) faultPC
+  errors = ((refl, refl), refl, (refl, refl, refl, refl, refl, refl, refl, refl),
+      (refl, refl), refl, (refl, refl), refl, (refl, refl), refl, refl, refl,
+      (refl, refl, refl, refl, refl, refl, refl, refl), (refl, refl), (refl, refl))
+
+-- The registry lock protects a singly-linked list. This theorem starts
+-- at the ID lookup loop with an arbitrary register file and memory.
+-- The selected handle may be at any finite depth.
+abbrev cursor : M.CPU → M.CPU
+cursor c = record c { pc = joinPC + 64; status = M.live }
+
+abbrev key_at : (ℕ → ℕ) → ℕ → ℕ
+key_at mem p = mem (p + 16)
+
+abbrev next_at : (ℕ → ℕ) → ℕ → ℕ
+next_at mem p = mem (p + 40)
+
+abbrev Search : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Search mem key slot p zero link found =
+    (eqb (key_at mem p) key ≡ true) × (slot ≡ link) × (p ≡ found)
+Search mem key slot p (suc n) link found =
+    (eqb (key_at mem p) key ≡ false) × (eqb (next_at mem p) 0 ≡ false) ×
+    Search mem key ((p + 40) % M.D) (next_at mem p) n link found
+
+abbrev compare_flag : M.CPU → Bool → M.CPU
+compare_flag c bit = record (run 2 (cursor c)) { equal = bit }
+
+abbrev advance : M.CPU → M.CPU
+advance c = run 3 (compare_flag c false)
+
+abbrev iteration : M.CPU → Bool → M.CPU
+iteration c b = let a = advance c in
+    cond b (M.jump a (joinPC + 164)) (cursor a)
+
+abbrev search : ℕ → M.CPU → M.CPU
+search zero c = run 9 c
+search (suc n) c = search n (run 6 c)
+
+abbrev Found : (ℕ → ℕ) → ℕ → ℕ → M.CPU → Type 0
+Found mem slot p c = At c (mem got_pthread_self) × (c.ram ≡ mem) × (c.reg 19 ≡ p) ×
+    (c.reg 20 ≡ slot) × (c.reg 21 ≡ mem (p + 32)) × (c.reg 30 ≡ joinPC + 84)
+
+mod _ (c : M.CPU) where
+  skip : eqb (key_at c.ram (c.reg 19)) (c.reg 21) ≡ false
+      → eqb (next_at c.ram (c.reg 19)) 0 ≡ false
+      → run 6 (cursor c) ≡ cursor (advance c)
+  skip miss valid =
+      ap (λ bit. run 4 (compare_flag c bit)) miss ∙ ap (iteration c) valid
+
+  hit : eqb (key_at c.ram (c.reg 19)) (c.reg 21) ≡ true
+      → Found c.ram (c.reg 20) (c.reg 19) (search 0 (cursor c))
+  hit same = subst (Found c.ram (c.reg 20) (c.reg 19))
+      (ap (λ bit. run 7 (compare_flag c bit)) (sym same))
+      ((refl, refl), refl, refl, refl, refl, refl)
+
+pub traverse : (n : ℕ) (c : M.CPU) (link found : ℕ)
+    → Search c.ram (c.reg 21) (c.reg 20) (c.reg 19) n link found
+    → Found c.ram link found (search n (cursor c))
+traverse zero c link found h = subst (λ p. Found c.ram link p (search 0 (cursor c))) h.2
+    (subst (λ a. Found c.ram a (c.reg 19) (search 0 (cursor c))) h.1 (hit c h.0))
+traverse (suc n) c link found h =
+    subst (Found c.ram link found) (ap (search n) (sym (skip c h.0 h.1)))
+      (traverse n (advance c) link found h.2)
+
+abbrev unlinked : M.CPU → ℕ → M.CPU
+unlinked c me = run 4 (back c me)
+
+abbrev condition : M.CPU → ℕ → ℕ → Bool → M.CPU
+condition c me pc b = record (step (M.resume c pc me)) { equal = b }
+
+pub remove : (n : ℕ) (c : M.CPU) (link found me : ℕ)
+    → Search c.ram (c.reg 21) (c.reg 20) (c.reg 19) n link found
+    → eqb (c.ram (found + 32)) me ≡ false
+    → let selected = search n (cursor c) in
+      (unlinked selected me).ram ≡ M.set c.ram link (next_at c.ram found)
+remove n c link found me path other =
+    let seen = traverse n c link found path in
+    let s = search n (cursor c) in
+    let diff : eqb (s.reg 21) me ≡ false = ap (λ x. eqb x me) seen.4 ∙ other in
+    let leave = ap (λ pc. run 4 (M.resume s pc me)) seen.5 in
+    let rest = ap (λ b. run 3 (condition s me (joinPC + 84) b)) diff in
+    let written : M.set s.ram (s.reg 20 + 0) (next_at s.ram (s.reg 19)) ≡
+          M.set c.ram link (next_at c.ram found) =
+          let loc : s.reg 20 + 0 ≡ link = omega only seen.3 in
+          λ i. M.set (seen.1 i) (loc i) (next_at (seen.1 i) (seen.2 i)) in
+    ap (λ state. state.ram) (leave ∙ rest) ∙ written

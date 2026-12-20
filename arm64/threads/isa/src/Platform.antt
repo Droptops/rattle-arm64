@@ -1,0 +1,156 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A Linux process with a single anonymous mapping and one possible child.
+-- No user TLS, stack access, or descriptors touched by the two raw threads.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌-◌
+use A64Threads.Machine as M
+use A64Threads.Schedule as S
+use A64Threads.Graph as G
+use HeapArm.Platform as H
+use RattleArmProof.Backend as B
+use RattleArmProof.Fair as F
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+from RattleArmLinuxProof.Model use target
+use RattleBehavior.Behavior as R
+from RattleLinuxDescriptors.Table use Descriptors
+use RattleThreadFair.Observation as O
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub record Host : Type 0 where
+  pub loader : L.Host
+  pub lse : Bool
+  pub private_futex : Bool
+  pub group_exit : Bool
+
+abbrev pub available : R.Source → Host → ELF.Launch → Type 0
+available src h l = L.available src h.loader l × (h.lse ≡ true)
+    × (h.private_futex ≡ true) × (h.group_exit ≡ true)
+
+-- Host policy may refuse either request. A positive child TID fits in
+-- signed 32 bits. Linux returns the negative of errno on error.
+pub data Spawn : Type 0 where
+  started : (n : ℕ) → 0 < n → n < 0x80000000 → Spawn
+  refused : (e : ℕ) → 0 < e → e ≤ 4095 → Spawn
+
+abbrev pub x0 : Spawn → ℕ
+x0 (started n _ _) = n
+x0 (refused e _ _) = 0x10000000000000000 - e
+
+abbrev pub created : Spawn → Bool
+created a = ltb (x0 a) 0x8000000000000000
+
+pub positive : (n : ℕ) (lo : 0 < n) (hi : n < 0x80000000)
+    → (created (started n lo hi) ≡ true) × (0 < x0 (started n lo hi))
+positive n lo hi = ((ltb-eq-true_iff n 0x8000000000000000).1 (omega only hi), lo)
+
+pub negative : (e : ℕ) (lo : 0 < e) (hi : e ≤ 4095)
+    → (created (refused e lo hi) ≡ false) × (x0 (refused e lo hi) < 0x10000000000000000)
+negative e lo hi = ((ltb-eq-false_iff _ 0x8000000000000000).1 (omega only hi), omega only lo)
+
+pub record Policy : Type 0 where
+  pub mapping : H.Allocator
+  pub clone : Spawn
+
+abbrev pub classify : Bool → Bool → O.Outcome
+classify false _ = O.refused
+classify true false = O.denied
+classify true true = O.success
+
+abbrev pub answer : Policy → List ℕ → ELF.Launch → O.Outcome
+answer a file l = classify (H.granted (a.mapping file l)) (created a.clone)
+
+abbrev pub status : M.Status → R.Status
+status M.active = R.running
+status M.fault = R.crashed
+status (M.exited n) = R.exited n
+
+-- Use what has actually happened so far. Nothing about the future
+-- allocation or thread outcome is visible in a pre-request snapshot.
+abbrev pub observe : O.Outcome → M.Stage × M.Status → R.Snapshot
+observe _ (M.boot, s) = F.blank (status s)
+observe outcome (M.mapped, s) = O.mapping outcome (status s)
+observe outcome (M.cloned, s) = O.cloned outcome (status s)
+
+pub record Task : Type 0 where
+  pub file : List ℕ
+  pub words : List ℕ
+  pub launch : ELF.Launch
+  pub fds : Descriptors
+  pub cpu : M.State
+  pub snapshot : R.Snapshot
+
+abbrev pub begin : Host → List ℕ → List ℕ → ELF.Launch → Task
+begin h file words l = record {
+  file = file; words = words; launch = l; fds = h.loader.inherited;
+  cpu = M.initial; snapshot = F.blank R.running;
+}
+
+abbrev pub start : Host → R.HangingCalls → List ℕ → ELF.Launch → Task → Type 0
+start h _ file l t = (ws : List ℕ) × (ELF.start file l ≡ some ws) × (t ≡ begin h file ws l)
+
+abbrev pub tick : Task → O.Outcome → S.Run → ℕ → Task
+tick first outcome run n =
+    let s = S.state first.words outcome run n in
+    record first { cpu = s; snapshot = observe outcome (G.view s) }
+
+abbrev pub reachable : Task → O.Outcome → Task → Type 0
+reachable first outcome now =
+    (run : S.Run) × (n : ℕ) × (now ≡ tick first outcome run n)
+
+abbrev pub Room : List ℕ → ELF.Launch → O.Outcome → Type 0
+Room _ _ O.refused = Unit
+Room f l _ = (p : ℕ) × H.Fresh f l p
+
+pub room : (a : Policy) (f : List ℕ) (l : ELF.Launch) → Room f l (answer a f l)
+room a f l =
+    let cases : (m c : Bool) → (m ≡ true → (p : ℕ) × H.Fresh f l p)
+          → Room f l (classify m c) =
+        elim [
+          | false ↦ λ _ _. tt
+          | true ↦ elim [ false ↦ λ has. has refl | true ↦ λ has. has refl ]
+        ] in
+    cases _ _ (H.fresh (a.mapping f l))
+
+abbrev pub rights : O.Outcome → Task → Type 0
+rights outcome t =
+    ELF.Loaded t.file t.words × ELF.Environment t.file t.launch
+      × (M.authorized t.words outcome t.cpu ≡ true) × Room t.file t.launch outcome
+
+abbrev pub execution : Task → O.Outcome → B.Execution Task
+execution first outcome = record {
+  Defined = (r : S.Run) (n : ℕ) → M.defined (S.state first.words outcome r n) ≡ true;
+  Reachable = reachable first outcome;
+  KeepsToSubset = λ _ t. M.subset t.words outcome t.cpu ≡ true;
+  HasRights = rights outcome;
+  WaitsForReturn = (r : S.Run) (n : ℕ) → M.waits outcome (S.state first.words outcome r n) ≡ true;
+  Run = S.Run;
+  state = tick first outcome;
+  Fair = S.Fair first.words outcome;
+  NeverKilled = S.Alive;
+}
+
+abbrev pub machine : Host → R.HangingCalls → Task → Policy → B.Execution Task
+machine _ _ first a = execution first (answer a first.file first.launch)
+
+abbrev pub platform : B.Platform
+platform = record {
+  target = target;
+  File = List ℕ;
+  Host = Host;
+  Launch = ELF.Launch;
+  Process = Task;
+  Allocator = Policy;
+  Valid = λ file l. ELF.valid file l ≡ true;
+  Loadable = λ file l. (words : List ℕ) × (ELF.start file l ≡ some words);
+  HasNoWritableCode = L.read_only;
+  launched = λ _ _ src. src;
+  IsHost = available;
+  IsStart = start;
+  inherited = λ first. first.fds;
+  snapshot = λ t. t.snapshot;
+  machine = machine;
+}

@@ -1,0 +1,454 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from RattleGuaranteesTests.Seven to a linked ARM64 crate,
+-- a variable entry point and an arbitrary u8 result. This is a proof of
+-- total correctness on fair runs under upstream MIR semantics, without Linux or I/O.
+-- A successful ScriptReturns obligation follows the actual denotation.
+-- Programs that allocate local storage or perform world operations need additional
+-- cases and are currently refused by this proof.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌, ◌+◌
+from RattleArm use arm64
+from RattleLinux.SystemCalls use linux_calls
+from RattleArmProof.Typed use Valid, blank, code, limits
+from RattleReference.Encoding.BuiltIn use Definition
+from RattleDenotation.Operations use end_of_scope, for_frame, for_scope, for_tables, reserve
+from RattleDenotation.Platform use Event, calls_in
+from RattleDenotation.Program use Program, enter
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Guarantee use
+    Assumptions, Claim, IsCorrect, IsUnfinished, MayEndAs, NoIo, main_call, may_block,
+    usual_assumptions
+from RattleGuarantees.Limit use RequestsOnly
+from RattleGuarantees.Verified use IsVerified, Loader
+from RattleMachine.Fairness use IsFair, MayHang, Run, is_runnable, mover
+from RattleMachine.History use empty_history
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, u8, user_abort
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use
+    MayEnd, Outcome, Starts, State, Step, StepBy, Steps, aborted, cleans_up, ending, exhausts, first_step,
+    halted, halts, has_returned, is_asleep, moves, no_steps, pauses, returned, running, runs_out, schedules,
+    trace_of, wakes_up
+from RattleMachine.Thread use Thread, ThreadStep, at_node, calls, new_thread, reserves, returns
+from RattleMachine.World use World
+from RattleMachineTests.Run use ScriptCaller, at_root, callers_of, thread_of
+from RattleMachineTests.Script use Script, no_scripts, op_script, ret_script, scripted_enter
+from RattleMemory.ThreadLocals use cleanup
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use pure, root
+from native.List use get_elem?
+from native.Nat use add-zero, add-suc, le_dest, zero-add
+from std.Bool use false, true, false≢true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub bare_loader : Loader (Unit {0})
+bare_loader = record { may_give = λ _. true; statics = λ _. []; exports = [] }
+
+-- A limit on the witness search, not an assumption about the scheduler.
+-- The initial call itself takes one more turn. Any number of pauses may
+-- occur between turns. Resource exhaustion is allowed by MayEndAs.
+abbrev script_budget : ℕ
+script_budget = 63
+
+abbrev turn_budget : ℕ
+turn_budget = suc script_budget
+
+abbrev untouched : World
+untouched = record { memory = []; history = empty_history; sleepers = []; trace = [] }
+
+mod _ (defs : List Definition) (entry expected : ℕ) where
+  abbrev crates : List CrateCode
+  crates = [ code defs ]
+
+  abbrev program : Program
+  program = link arm64 limits linux_calls crates
+
+  abbrev claim : Claim {0, 0}
+  claim = record {
+    always = NoIo;
+    ensures = λ status _. status ≡ expected;
+    may_panic = false;
+    total = some usual_assumptions;
+    detaches = false;
+    limit = some (λ _. ⊥);
+  }
+
+  abbrev result : Value
+  result = Value.int u8 (pos expected)
+
+  -- ---- The one thread
+
+  -- Within this many steps it returns the expected value. It can call helpers and ask for room.
+  abbrev Returns : (steps : ℕ) → Thread → Type 0
+  Returns zero _ = ⊥
+  Returns (suc n) (at_node (op (inr invocation) next) callers) =
+      Returns n (at_node (root (enter program invocation)) (next ∷ callers))
+  Returns (suc n) (at_node (op (inl (reserve _)) next) callers) =
+      Returns n (at_node (root (next tt)) callers)
+  Returns (suc n) (at_node (ret value) (caller ∷ callers)) =
+      Returns n (at_node (root (caller value)) callers)
+  Returns (suc _) (at_node (ret value) []) = result ≡ value
+  Returns (suc _) _ = ⊥
+
+  -- The same for a script, which computes where a tree doesn't.
+  abbrev ScriptReturns : (steps : ℕ) → Script Value → List ScriptCaller → Type 0
+  ScriptReturns (suc n) (op_script (inr invocation) next) callers =
+      ScriptReturns n (scripted_enter program (no_scripts program) invocation).script (next ∷ callers)
+  ScriptReturns (suc n) (op_script (inl (reserve _)) next) callers =
+      ScriptReturns n (next tt) callers
+  ScriptReturns (suc n) (ret_script value) (caller ∷ callers) = ScriptReturns n (caller value) callers
+  ScriptReturns (suc _) (ret_script value) [] = result ≡ value
+  ScriptReturns _ _ _ = ⊥
+
+  by_script : (steps : ℕ) (script : Script Value) (callers : List ScriptCaller)
+      → ScriptReturns steps script callers
+      → Returns steps (thread_of (script, callers))
+  by_script (suc n) (op_script (inr invocation) next) callers later =
+      let entered = scripted_enter program (no_scripts program) invocation in
+      at_root (Returns (suc n)) _ _
+        (subst (λ tree. Returns n (at_node (root tree) (callers_of (next ∷ callers))))
+          (entered.denotes tt) (by_script n entered.script (next ∷ callers) later))
+  by_script (suc n) (op_script (inl (reserve _)) next) callers later =
+      at_root (Returns (suc n)) _ _ (by_script n (next tt) callers later)
+  by_script (suc n) (ret_script value) (caller ∷ callers) later =
+      at_root (Returns (suc n)) _ _ (by_script n (caller value) callers later)
+  by_script (suc n) (ret_script _) [] same = at_root (Returns (suc n)) _ _ same
+  by_script _ _ _ never = absurd never
+
+  abbrev pub Computes : Type 0
+  Computes = ScriptReturns script_budget
+      (scripted_enter program (no_scripts program) (main_call entry)).script [ ret_script ]
+
+  main_returns : Computes → Returns turn_budget (new_thread (main_call entry))
+  main_returns computed =
+      let entered = scripted_enter program (no_scripts program) (main_call entry) in
+      subst (λ tree. Returns script_budget (at_node (root tree) [ pure ])) (entered.denotes tt)
+        (by_script script_budget entered.script [ ret_script ] computed)
+
+  -- Construct a successful run as well as ruling out incorrect endings.
+  -- Every reservation succeeds on this schedule. This witness requires no
+  -- fairness assumption and uses no claim about the amount of physical RAM.
+  finishes : (n : ℕ) (thread : Thread)
+      → Returns n thread
+      → Steps program (running [ thread ] untouched) (halted (returned result) [])
+  finishes (suc n) (at_node (op (inr invocation) next) callers) later =
+      first_step
+        (schedules _ _ 0 _ refl refl (moves (calls invocation next callers)))
+        (finishes n (at_node (root (enter program invocation)) (next ∷ callers)) later)
+  finishes (suc n) (at_node (op (inl (reserve room)) next) callers) later =
+      first_step
+        (schedules _ _ 0 _ refl refl (moves (reserves room next callers)))
+        (finishes n (at_node (root (next tt)) callers) later)
+  finishes (suc n) (at_node (ret value) (caller ∷ callers)) later =
+      first_step
+        (schedules _ _ 0 _ refl refl (moves (returns value caller callers)))
+        (finishes n (at_node (root (caller value)) callers) later)
+  finishes (suc _) (at_node (ret value) []) same =
+      first_step
+        (schedules _ _ 0 _ refl refl
+          (halts _ (returned result) (ap (λ v. some (returned v)) (sym same))))
+        (no_steps _)
+  finishes _ _ never = absurd never
+
+  abbrev pub Succeeds : Type 0
+  Succeeds = MayEnd program (main_call entry) (returned result) []
+
+  pub succeeds : Computes → Succeeds
+  succeeds computed =
+      (running [ new_thread (main_call entry) ] untouched, (blank, refl),
+        finishes turn_budget _ (main_returns computed))
+
+  at_ending : (steps : ℕ) (thread : Thread) (outcome : Outcome)
+      → Returns steps thread
+      → ending 0 thread ≡ some outcome
+      → returned result ≡ outcome
+  at_ending (suc _) (at_node (ret _) []) _ same ends = ap returned same ∙ some-injective _ _ ends
+  at_ending (suc _) (at_node (ret _) (_ ∷ _)) outcome _ never = absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inr _) _) _) outcome _ never = absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inl (reserve _)) _) _) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending _ _ _ never _ = absurd never
+
+  -- A tighter description than MayEndAs: the two reservation failures are
+  -- the only exceptions to a successful return. In particular, no system
+  -- request, heap exhaustion, panic, type overflow or fault is reachable.
+  abbrev pub Allowed : Outcome → Type 0
+  Allowed (returned value) = result ≡ value
+  Allowed (aborted stack_overflow) = Unit
+  Allowed (aborted table_overflow) = Unit
+  Allowed _ = ⊥
+
+  legal : expected < 256 → (outcome : Outcome) → Allowed outcome → MayEndAs claim outcome []
+  legal bounded (returned _) same = (expected, bounded, same, refl)
+  legal _ (aborted stack_overflow) _ = tt
+  legal _ (aborted table_overflow) _ = tt
+  legal _ _ never = absurd never
+
+  can_exhaust : (steps : ℕ) (thread : Thread) (kind : AbortKind)
+      → Returns steps thread
+      → runs_out thread ≡ some kind
+      → Allowed (aborted kind)
+  can_exhaust (suc _) (at_node (op (inl (reserve for_frame)) _) _) _ _ same =
+      subst (λ it. Allowed (aborted it)) (some-injective stack_overflow _ same) tt
+  can_exhaust (suc _) (at_node (op (inl (reserve (for_scope _))) _) _) _ _ same =
+      subst (λ it. Allowed (aborted it)) (some-injective stack_overflow _ same) tt
+  can_exhaust (suc _) (at_node (op (inl (reserve for_tables)) _) _) _ _ same =
+      subst (λ it. Allowed (aborted it)) (some-injective table_overflow _ same) tt
+  can_exhaust (suc _) (at_node (op (inl (reserve end_of_scope)) _) _) kind _ never =
+      absurd (none-ne-some kind never)
+  can_exhaust (suc _) (at_node (ret _) _) kind _ never = absurd (none-ne-some kind never)
+  can_exhaust (suc _) (at_node (op (inr _) _) _) kind _ never = absurd (none-ne-some kind never)
+  can_exhaust _ _ _ never _ = absurd never
+
+  after_move : (steps : ℕ) {before after : Thread}
+      → ThreadStep program before after
+      → Returns steps before
+      → (left : ℕ) × Returns left after
+  after_move (suc n) (calls _ _ _) later = (n, later)
+  after_move (suc n) (reserves _ _ _) later = (n, later)
+  after_move (suc n) (returns _ _ _) later = (n, later)
+  after_move _ _ never = absurd never
+
+  -- Each turn of the sole thread consumes one step of its bound. Pauses can
+  -- stutter but an infinite run cannot keep pausing at a runnable thread.
+  abbrev Within : ℕ → State → Type 0
+  Within n (running [ thread ] world) = (untouched ≡ world) × Returns n thread
+  Within _ (running _ _) = ⊥
+  Within _ (halted _ _) = Unit
+
+  extra : (n : ℕ) (thread : Thread) → Returns n thread → Returns (suc n) thread
+  extra (suc n) (at_node (op (inr invocation) next) callers) later =
+      extra n (at_node (root (enter program invocation)) (next ∷ callers)) later
+  extra (suc n) (at_node (op (inl (reserve _)) next) callers) later =
+      extra n (at_node (root (next tt)) callers) later
+  extra (suc n) (at_node (ret value) (caller ∷ callers)) later =
+      extra n (at_node (root (caller value)) callers) later
+  extra (suc n) (at_node (ret _) []) same = same
+  extra _ _ never = absurd never
+
+  slack : (n : ℕ) (state : State) → Within n state → Within (suc n) state
+  slack n (running [ thread ] _) h = (h.0, extra n thread h.1)
+  slack _ (halted _ _) _ = tt
+  slack _ _ never = absurd never
+
+  consumes : (n : ℕ) {before after : Thread}
+      → ThreadStep program before after → Returns (suc n) before → Returns n after
+  consumes n (calls _ _ _) later = later
+  consumes n (reserves _ _ _) later = later
+  consumes n (returns _ _ _) later = later
+  consumes _ _ never = absurd never
+
+  decreases : (n : ℕ) (only : Thread) (world : World) {thread : Thread} {after : State}
+      → StepBy program [ only ] world 0 thread after
+      → untouched ≡ world → Returns (suc n) thread → Within n after
+  decreases n _ _ (moves move) same later = (same, consumes n move later)
+  decreases _ _ _ (halts _ _ _) _ _ = tt
+  decreases _ _ _ (exhausts _ _) _ _ = tt
+  decreases _ _ _ (cleans_up _ id o found) same _ = absurd (
+      none-ne-some o
+        (ap (λ (it : World). bind (get_elem? it.memory id) (cleanup 0 id)) same ∙ found))
+  decreases _ _ _ _ _ never = absurd never
+
+  turn : (n : ℕ) {before after : State} (step : Step program before after) (moved : Thread)
+      → mover step ≡ some (0, moved) → Within (suc n) before → Within n after
+  turn n (schedules [ only ] world zero thread found _ move) _ _ h =
+      decreases n only world move h.0
+        (subst (Returns (suc n)) (some-injective only thread found) h.1)
+  turn _ (schedules [ _ ] _ (suc _) thread never _ _) _ _ _ = absurd (none-ne-some thread never)
+  turn _ (wakes_up _ _ _ _) moved never _ = absurd (none-ne-some (0, moved) never)
+  turn _ (pauses _) moved never _ = absurd (none-ne-some (0, moved) never)
+  turn _ _ _ _ never = absurd never
+
+  nonincreasing : (n : ℕ) {before after : State}
+      → Step program before after → Within n before → Within n after
+  nonincreasing n (schedules [ only ] world zero thread found awake move) h =
+      turn n (schedules [ only ] world zero thread found awake move) thread refl
+        (slack n (running [ only ] world) h)
+  nonincreasing _ (schedules [ _ ] _ (suc _) thread never _ _) _ =
+      absurd (none-ne-some thread never)
+  nonincreasing _ (wakes_up [ _ ] _ id asleep) h =
+      absurd (false≢true (ap (λ it. is_asleep it id) h.0 ∙ asleep))
+  nonincreasing _ (pauses _) h = h
+  nonincreasing _ _ never = absurd never
+
+  advance : (run : Run program) (n now delta : ℕ)
+      → Within n (run.state now) → Within n (run.state (now + delta))
+  advance run n now zero h = subst (λ time. Within n (run.state time)) (sym (add-zero now)) h
+  advance run n now (suc delta) h =
+      subst (λ time. Within n (run.state time)) (sym (add-suc now delta))
+        (nonincreasing n (run.step (now + delta)) (advance run n now delta h))
+
+  no_more : (may_hang : MayHang) (state : State)
+      → Within 0 state → is_runnable may_hang state 0 ≡ true → ⊥
+  no_more _ (running [ _ ] _) h _ = h.1
+  no_more _ (halted _ _) _ never = false≢true never
+  no_more _ _ never _ = never
+
+  mod _ (may_hang : MayHang) (run : Run program) (fair : IsFair may_hang run) (since : ℕ)
+      (ready : (n time : ℕ) → since ≤ time → Within n (run.state time)
+          → is_runnable may_hang (run.state time) 0 ≡ true) where
+    finite : (n now : ℕ) → since ≤ now → Within n (run.state now) → ⊥
+    finite zero now late h = no_more may_hang _ h (ready 0 now late h)
+    finite (suc n) now late h =
+        let (later, enough, takes) = fair.to_threads 0 now in
+        let (delta, same) = le_dest enough in
+        let then = subst (λ time. Within (suc n) (run.state time)) same
+            (advance run (suc n) now delta h) in
+        let moved = takes (ready (suc n) later (omega only (late, enough)) then) in
+        finite n (suc later) (omega only (late, enough))
+          (turn n (run.step later) moved.0 moved.1 then)
+
+  awake : (it : Assumptions) (n : ℕ) (thread : Thread)
+      → Returns n thread
+      → is_runnable (may_block it) (running [ thread ] untouched) 0 ≡ true
+  awake _ (suc _) (at_node (op (inr _) _) _) _ = refl
+  awake _ (suc _) (at_node (op (inl (reserve _)) _) _) _ = refl
+  awake _ (suc _) (at_node (ret _) []) _ = refl
+  awake _ (suc _) (at_node (ret _) (_ ∷ _)) _ = refl
+  awake _ _ _ never = absurd never
+
+  running_ready : (it : Assumptions) (n : ℕ) (threads : List Thread) (world : World)
+      → Within n (running threads world)
+      → is_runnable (may_block it) (running threads world) 0 ≡ true
+  running_ready it n [ thread ] _ h =
+      subst (λ w. is_runnable (may_block it) (running [ thread ] w) 0 ≡ true) h.0
+        (awake it n thread h.1)
+  running_ready _ _ _ _ never = absurd never
+
+  abbrev waiting : Assumptions → MayHang
+  waiting it thread = has_returned thread || may_block it thread
+
+  before_return : (it : Assumptions) (n : ℕ) (thread : Thread)
+      → Returns n thread → has_returned thread ≡ false
+      → is_runnable (waiting it) (running [ thread ] untouched) 0 ≡ true
+  before_return _ (suc _) (at_node (op (inr _) _) _) _ _ = refl
+  before_return _ (suc _) (at_node (op (inl (reserve _)) _) _) _ _ = refl
+  before_return _ (suc _) (at_node (ret _) []) _ never = absurd (false≢true (sym never))
+  before_return _ (suc _) (at_node (ret _) (_ ∷ _)) _ _ = refl
+  before_return _ _ _ never _ = absurd never
+
+  unfinished_ready : (it : Assumptions) (n id : ℕ) (state : State)
+      → Within n state → IsUnfinished state id
+      → is_runnable (waiting it) state 0 ≡ true
+  unfinished_ready it n zero (running [ thread ] _) h (t, found, hanging) =
+      subst (λ w. is_runnable (waiting it) (running [ thread ] w) 0 ≡ true) h.0
+        (before_return it n thread h.1 (ap has_returned (some-injective thread t found) ∙ hanging))
+  unfinished_ready _ _ (suc _) (running [ _ ] _) _ (t, never, _) =
+      absurd (none-ne-some t never)
+  unfinished_ready _ _ _ (halted _ _) _ never = absurd never
+  unfinished_ready _ _ _ _ never _ = absurd never
+
+  -- ---- What holds at each step
+
+  abbrev Invariant : State → Type 0
+  Invariant (running [ thread ] world) = (untouched ≡ world) × (steps : ℕ) × Returns steps thread
+  Invariant (running _ _) = ⊥
+  Invariant (halted outcome trace) = ([] ≡ trace) × Allowed outcome
+
+  abbrev pub Outcomes : Type 0
+  Outcomes = (outcome : Outcome) (trace : List Event)
+      → MayEnd program (main_call entry) outcome trace
+      → ([] ≡ trace) × Allowed outcome
+
+  abbrev pub Verified : Type 0
+  Verified = IsVerified arm64 limits linux_calls bare_loader crates entry λ _. claim
+
+  mod _ (bounded : expected < 256) (computed : Computes) where
+    after_own_step : (steps : ℕ) (only : Thread) (world : World) {thread : Thread} {after : State}
+        → StepBy program [ only ] world 0 thread after
+        → untouched ≡ world
+        → Returns steps thread
+        → Invariant after
+    after_own_step steps _ _ (moves move) is_empty later =
+        let next = after_move steps move later in (is_empty, next.0, next.1)
+    after_own_step steps _ _ (halts thread outcome ends) is_empty later = (λ i. (is_empty i).trace,
+        subst Allowed (at_ending steps thread outcome later ends) refl)
+    after_own_step steps _ _ (exhausts thread same) is_empty later = (λ i. (is_empty i).trace,
+        can_exhaust steps thread _ later same)
+    after_own_step _ _ _ (cleans_up _ id o found) is_empty _ = absurd (
+        none-ne-some o
+          (ap (λ (it : World). bind (get_elem? it.memory id) (cleanup 0 id)) is_empty ∙ found))
+    after_own_step zero _ _ _ _ never = absurd never
+    after_own_step (suc _) _ _ _ _ never = absurd never
+
+    after_step : {before after : State} → Step program before after → Invariant before → Invariant after
+    after_step (schedules [ only ] world zero thread found _ move) holds =
+        after_own_step holds.1 only world move holds.0
+          (subst (Returns holds.1) (some-injective only thread found) holds.2)
+    after_step (schedules [ _ ] _ (suc _) thread never _ _) _ = absurd (none-ne-some thread never)
+    after_step (wakes_up [ _ ] _ id asleep) holds =
+        absurd (false≢true (ap (λ it. is_asleep it id) holds.0 ∙ asleep))
+    after_step (pauses _) holds = holds
+    after_step _ never = absurd never
+
+    after_steps :
+        {before after : State} → Steps program before after → Invariant before → Invariant after
+    after_steps (no_steps _) holds = holds
+    after_steps (first_step move rest) holds = after_steps rest (after_step move holds)
+
+    from_the_start : (first last : State)
+        → Starts program (main_call entry) first
+        → Steps program first last
+        → Invariant last
+    from_the_start _ _ starts steps =
+        after_steps steps (subst Invariant (some-injective _ _ starts.1) (refl, turn_budget, main_returns computed))
+
+    pub outcomes : Outcomes
+    outcomes outcome trace (first, starts, steps) =
+        from_the_start first (halted outcome trace) starts steps
+
+    is_silent : (state : State) → Invariant state → ◌≡◌ {A = List Event} [] (trace_of state)
+    is_silent (running [ _ ] _) holds = λ i. (holds.0 i).trace
+    is_silent (halted _ _) holds = holds.0
+    is_silent _ never = absurd never
+
+    initially : (state : State)
+        → Starts program (main_call entry) state → Within turn_budget state
+    initially _ starts = subst (Within turn_budget) (some-injective _ _ starts.1) (refl, main_returns computed)
+
+    it_is_correct : IsCorrect program entry claim
+    it_is_correct = record {
+      starts = (running [ new_thread (main_call entry) ] untouched, (blank, refl));
+      always = λ _ (first, last, starts, steps, same).
+          let silent = is_silent last (from_the_start first last starts steps) ∙ same in
+          ∣ record { lower = ap calls_in silent } ∣₁;
+      ends_well = λ outcome trace ended.
+          let holds = outcomes outcome trace ended in
+          ∣ subst (MayEndAs claim outcome) holds.0 (legal bounded outcome holds.1) ∣₁;
+      terminates = λ it _ run starts meets forever.
+        finite (may_block it) run meets.is_fair 0
+          (λ n time _ h.
+            let (threads, world, same) = forever time in
+            subst (λ s. is_runnable (may_block it) s 0 ≡ true) (sym same)
+              (running_ready it n threads world (subst (Within n) same h)))
+          turn_budget 0 omega (initially _ starts);
+      threads_return = λ it _ _ run _ id starts _ fair _ (since, unfinished).
+        finite (waiting it) run fair since
+          (λ n time late h. unfinished_ready it n id (run.state time) h (unfinished time late))
+          turn_budget since omega
+          (subst (λ time. Within turn_budget (run.state time)) (zero-add since)
+            (advance run turn_budget 0 since (initially _ starts)));
+      keeps_limit = λ may _. record {
+        requests = λ _ (first, last, starts, steps, same).
+            let silent = is_silent last (from_the_start first last starts steps) ∙ same in
+            ∣ subst (RequestsOnly program.system_calls (λ op. may op ≡ true)) silent tt ∣₁;
+        panics = λ trace ended. absurd (outcomes (aborted user_abort) trace ended).1;
+        runs_out_of_heap = λ trace ended. absurd (outcomes (aborted heap_overflow) trace ended).1;
+      };
+    }
+
+    pub direct : Valid defs → Verified
+    direct valid = record {
+      typed = valid.typed;
+      loads = valid.loads;
+      correct = record {
+        starts = (tt, record { is_given = refl; starts = it_is_correct.starts });
+        given = λ _ _. it_is_correct;
+      };
+    }

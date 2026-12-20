@@ -1,0 +1,10 @@
+Linux 7.0.0-1027-nvidia aarch64 GNU/Linux
+ASUS-GX10
+7.59, Rev: exported
+../work/src/_build/default/herd/herd.exe: ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, BuildID[sha1]=8289a4faadd1b44f0668b8a1b430f45e05bcb3ea, for GNU/Linux 3.7.0, with debug_info, not stripped
+4.14.1
+3.14.0
+menhir, version 20231231
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+871aba56371f157d7b067cbdd104fda0c65ea2f70dea823e5f383d42db27b4da  ../work/downloads/source.tar.gz
+d973f057832ffc72db8809f4cf9043217f9624bbf057c2a29336629a263daabd  ../work/src/_build/default/herd/herd.exe

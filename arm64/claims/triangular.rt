@@ -1,0 +1,13 @@
+fn triangle(n: u8) -> u8 {
+    let mut i = 0u8;
+    let mut sum = 0u8;
+    while i < n {
+        i = i + 1;
+        sum = sum + i;
+    }
+    sum
+}
+
+fn main() -> u8 ensures { result ≡ 55 } {
+    triangle(10)
+}

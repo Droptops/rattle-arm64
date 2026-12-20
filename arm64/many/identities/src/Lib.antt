@@ -1,0 +1,572 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Slot i is worker i for the entire run. A successful clone appends
+-- a fresh slot. A retiring worker keeps its slot and cannot run again.
+use ManyArm.Invariant as I
+use ManyArm.Machine as M
+use ManyArm.Schedule as S
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+use RattleManyFair.Observation as O
+from native.Bool use ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Stage : Type 0 where
+  add wake retire dead : Stage
+
+pub data Step : ℕ → List Stage → M.Agent → List Stage → Type 0 where
+  adds : (xs : List Stage) → Step 0 (add ∷ xs) M.add (wake ∷ xs)
+  signals : (xs : List Stage) → Step 0 (wake ∷ xs) M.wake (retire ∷ xs)
+  leaves : (xs : List Stage) → Step 0 (retire ∷ xs) M.retire (dead ∷ xs)
+  later : {i : ℕ} {xs ys : List Stage} {a : M.Agent} (h : Stage)
+      → Step i xs a ys
+      → Step (suc i) (h ∷ xs) a (h ∷ ys)
+
+abbrev pub Worker : M.Agent → Type 0
+Worker M.add = Unit
+Worker M.wake = Unit
+Worker M.retire = Unit
+Worker _ = ⊥
+
+abbrev pub Available : List Stage → M.Agent → Type 0
+Available xs a = (i : ℕ) × (ys : List Stage) × Step i xs a ys
+
+abbrev include : Stage → M.Pool → M.Pool
+include add p = M.grow p
+include wake p = M.grow (M.inc p)
+include retire p = M.grow (M.inc (M.signal p))
+include dead p = M.grow (M.inc (M.signal (M.leave p)))
+
+abbrev pub project : List Stage → ℕ → M.Pool
+project [] seen = record M.empty { seen = seen }
+project (h ∷ xs) seen = include h (project xs seen)
+
+abbrev pub bump : M.Agent → M.Pool → M.Pool
+bump M.add = M.inc
+bump M.wake = M.signal
+bump M.retire = M.leave
+bump _ = λ p. p
+
+abbrev pub resume : M.Agent → M.PC → M.PC
+resume M.wake = M.unblock
+resume _ = λ pc. pc
+
+grow_head : (h : Stage) (p : M.Pool) → include h (M.grow p) ≡ M.grow (include h p)
+grow_head add _ = refl
+grow_head wake _ = refl
+grow_head retire _ = refl
+grow_head dead _ = refl
+
+pub grow : (xs : List Stage) (seen : ℕ) → project (xs ++ [ add ]) seen ≡ M.grow (project xs seen)
+grow [] _ = refl
+grow (h ∷ xs) seen = ap (include h) (grow xs seen) ∙ grow_head h (project xs seen)
+
+commute : (h : Stage) (a : M.Agent) (p : M.Pool) → include h (bump a p) ≡ bump a (include h p)
+commute add M.parent _ = refl
+commute wake M.parent _ = refl
+commute retire M.parent _ = refl
+commute dead M.parent _ = refl
+commute add M.add _ = refl
+commute wake M.add _ = refl
+commute retire M.add _ = refl
+commute dead M.add _ = refl
+commute add M.wake _ = refl
+commute wake M.wake _ = refl
+commute retire M.wake _ = refl
+commute dead M.wake _ = refl
+commute add M.retire _ = refl
+commute wake M.retire _ = refl
+commute retire M.retire _ = refl
+commute dead M.retire _ = refl
+commute add M.publish _ = refl
+commute wake M.publish _ = refl
+commute retire M.publish _ = refl
+commute dead M.publish _ = refl
+
+pub update : {i : ℕ} {xs ys : List Stage} {a : M.Agent}
+    → Step i xs a ys
+    → (seen : ℕ) → project ys seen ≡ bump a (project xs seen)
+update (adds _) _ = refl
+update (signals _) _ = refl
+update (leaves _) _ = refl
+update (later {xs = xs} {a = a} h step) seen =
+    ap (include h) (update step seen) ∙ commute h a (project xs seen)
+
+abbrev pub Counted : M.Pool → Type 0
+Counted p = (p.word ≤ p.made) × (p.wakes ≤ p.word) × (p.retired ≤ p.wakes)
+
+pub counted : (xs : List Stage) (seen : ℕ) → Counted (project xs seen)
+counted [] _ = (omega, omega, omega)
+counted (add ∷ xs) s = let (a, b, c) = counted xs s in (omega only a, b, c)
+counted (wake ∷ xs) s = let (a, b, c) = counted xs s in (omega only a, omega only b, c)
+counted (retire ∷ xs) s = let (a, b, c) = counted xs s in (omega only a, omega only b, omega only c)
+counted (dead ∷ xs) s = let (a, b, c) = counted xs s in (omega only a, omega only b, omega only c)
+
+pub worker : {i : ℕ} {xs ys : List Stage} {a : M.Agent} → Step i xs a ys → Worker a
+worker (adds _) = tt
+worker (signals _) = tt
+worker (leaves _) = tt
+worker (later _ step) = worker step
+
+abbrev room : M.Agent → M.Pool → Bool
+room M.add p = ltb p.word p.made
+room M.wake p = ltb p.wakes p.word
+room M.retire p = ltb p.retired p.wakes
+room _ _ = false
+
+free : (p : M.Pool) (a : M.Agent) → Worker a → Counted (bump a p) → room a p ≡ true
+free _ M.add _ ok = (ltb-eq-true_iff _ _).1 ok.0
+free _ M.wake _ ok = (ltb-eq-true_iff _ _).1 ok.1
+free _ M.retire _ ok = (ltb-eq-true_iff _ _).1 ok.2
+free _ M.parent bad _ = absurd bad
+free _ M.publish bad _ = absurd bad
+
+can : (pc : M.PC) (p : M.Pool) (a : M.Agent) → M.live pc ≡ true → Worker a → M.can pc p a ≡ room a p
+can (M.stopped _) _ _ bad _ = absurd (false≢true bad)
+can _ _ M.parent _ bad = absurd bad
+can _ _ M.publish _ bad = absurd bad
+can M.entry _ M.add _ _ = refl
+can M.fork _ M.add _ _ = refl
+can (M.poll M.parked) _ M.add _ _ = refl
+can (M.poll M.load) _ M.add _ _ = refl
+can (M.poll M.compare) _ M.add _ _ = refl
+can (M.finish _) _ M.add _ _ = refl
+can M.entry _ M.wake _ _ = refl
+can M.fork _ M.wake _ _ = refl
+can (M.poll M.parked) _ M.wake _ _ = refl
+can (M.poll M.load) _ M.wake _ _ = refl
+can (M.poll M.compare) _ M.wake _ _ = refl
+can (M.finish _) _ M.wake _ _ = refl
+can M.entry _ M.retire _ _ = refl
+can M.fork _ M.retire _ _ = refl
+can (M.poll M.parked) _ M.retire _ _ = refl
+can (M.poll M.load) _ M.retire _ _ = refl
+can (M.poll M.compare) _ M.retire _ _ = refl
+can (M.finish _) _ M.retire _ _ = refl
+
+pub enabled : {i : ℕ} {xs ys : List Stage} {a : M.Agent}
+    → Step i xs a ys
+    → (seen : ℕ) (pc : M.PC) → M.live pc ≡ true
+    → M.can pc (project xs seen) a ≡ true
+enabled {xs = xs} {ys = ys} {a = a} step seen pc live =
+    can pc (project xs seen) a live (worker step)
+    ∙ free (project xs seen) a (worker step) (subst Counted (update step seen) (counted ys seen))
+
+lift : {xs : List Stage} {a : M.Agent} (h : Stage) → Available xs a → Available (h ∷ xs) a
+lift h (i, ys, step) = (suc i, h ∷ ys, later h step)
+
+select :
+    (xs : List Stage) (seen : ℕ) (a : M.Agent) → room a (project xs seen) ≡ true → Available xs a
+select _ _ M.parent bad = absurd (false≢true bad)
+select _ _ M.publish bad = absurd (false≢true bad)
+select [] _ M.add bad = absurd (false≢true bad)
+select [] _ M.wake bad = absurd (false≢true bad)
+select [] _ M.retire bad = absurd (false≢true bad)
+select (add ∷ xs) _ M.add _ = (0, wake ∷ xs, adds xs)
+select (wake ∷ xs) _ M.wake _ = (0, retire ∷ xs, signals xs)
+select (retire ∷ xs) _ M.retire _ = (0, dead ∷ xs, leaves xs)
+select (add ∷ xs) s M.wake h = lift add (select xs s M.wake h)
+select (add ∷ xs) s M.retire h = lift add (select xs s M.retire h)
+select (wake ∷ xs) s M.retire h = lift wake (select xs s M.retire h)
+select (wake ∷ xs) s M.add ok =
+    lift wake
+      (select xs s M.add ((ltb-eq-true_iff _ _).1 (omega only ((ltb-eq-true_iff _ _).0 ok))))
+select (retire ∷ xs) s M.add ok =
+    lift retire
+      (select xs s M.add ((ltb-eq-true_iff _ _).1 (omega only ((ltb-eq-true_iff _ _).0 ok))))
+select (dead ∷ xs) s M.add ok =
+    lift dead
+      (select xs s M.add ((ltb-eq-true_iff _ _).1 (omega only ((ltb-eq-true_iff _ _).0 ok))))
+select (retire ∷ xs) s M.wake ok =
+    lift retire
+      (select xs s M.wake ((ltb-eq-true_iff _ _).1 (omega only ((ltb-eq-true_iff _ _).0 ok))))
+select (dead ∷ xs) s M.wake ok =
+    lift dead
+      (select xs s M.wake ((ltb-eq-true_iff _ _).1 (omega only ((ltb-eq-true_iff _ _).0 ok))))
+select (dead ∷ xs) s M.retire ok =
+    lift dead
+      (select xs s M.retire ((ltb-eq-true_iff _ _).1 (omega only ((ltb-eq-true_iff _ _).0 ok))))
+
+pub pick : (xs : List Stage) (seen : ℕ) (pc : M.PC) (a : M.Agent)
+    → Worker a
+    → M.can pc (project xs seen) a ≡ true
+    → Available xs a
+pick _ _ (M.stopped _) _ _ bad = absurd (false≢true bad)
+pick xs seen M.entry a w ok = select xs seen a (sym (can M.entry (project xs seen) a refl w) ∙ ok)
+pick xs seen M.fork a w ok = select xs seen a (sym (can M.fork (project xs seen) a refl w) ∙ ok)
+pick xs seen (M.poll r) a w ok =
+    select xs seen a (sym (can (M.poll r) (project xs seen) a refl w) ∙ ok)
+pick xs seen (M.finish rc) a w ok =
+    select xs seen a (sym (can (M.finish rc) (project xs seen) a refl w) ∙ ok)
+
+mod _ (n : ℕ) (result : O.Outcome) where
+  active : (pc : M.PC) (j : ℕ) (p : M.Pool) (a : M.Agent)
+      → M.live pc ≡ true
+      → M.step n result (M.at pc j p) (M.issue a) ≡ M.active_step n result pc j p (M.issue a)
+  active M.entry _ _ _ _ = refl
+  active M.fork _ _ _ _ = refl
+  active (M.poll _) _ _ _ _ = refl
+  active (M.finish _) _ _ _ _ = refl
+  active (M.stopped _) _ _ _ bad = absurd (false≢true bad)
+
+  run : (pc : M.PC) (j : ℕ) (p : M.Pool) (a : M.Agent)
+      → Worker a
+      → room a p ≡ true
+      → M.active_step n result pc j p (M.issue a) ≡ M.at (resume a pc) j (bump a p)
+  run pc j p M.add _ ok = ap (λ b. M.at pc j (cond b (M.inc p) p)) ok
+  run pc j p M.wake _ ok = ap (λ b. cond b (M.at (M.unblock pc) j (M.signal p)) (M.at pc j p)) ok
+  run pc j p M.retire _ ok = ap (λ b. M.at pc j (cond b (M.leave p) p)) ok
+  run _ _ _ M.parent bad _ = absurd bad
+  run _ _ _ M.publish bad _ = absurd bad
+
+  pub forward : {i : ℕ} {xs ys : List Stage} {a : M.Agent}
+      → Step i xs a ys
+      → (seen : ℕ) (pc : M.PC) (j : ℕ) → M.live pc ≡ true
+      → M.step n result (M.at pc j (project xs seen)) (M.issue a)
+        ≡ M.at (resume a pc) j (project ys seen)
+  forward {xs = xs} {ys = ys} {a = a} step seen pc j live =
+      let p = project xs seen in
+      let eq = update step seen in
+      active pc j p a live
+      ∙ run pc j p a (worker step) (free p a (worker step) (subst Counted eq (counted ys seen)))
+      ∙ ap (M.at (resume a pc) j) (sym eq)
+
+  pub spawn : (xs : List Stage) (seen j : ℕ)
+      → (project xs seen).made < M.grants n result
+      → M.step n result (M.at M.fork j (project xs seen)) (M.issue M.parent)
+        ≡ M.at
+            (cond (ltb (suc (project xs seen).made) n) M.fork (M.poll M.load))
+            (suc j)
+            (project (xs ++ [ add ]) seen)
+  spawn xs seen j grant =
+      let p = project xs seen in
+      let next = cond (ltb (suc p.made) n) M.fork (M.poll M.load) in
+      ap (λ b. cond b (M.at next (suc j) (M.grow p)) (M.at (M.finish 2) (suc j) p))
+        ((ltb-eq-true_iff _ _).1 grant)
+      ∙ ap (M.at next (suc j)) (sym (grow xs seen))
+
+-- Reordering workers, or choosing a different enabled worker at the
+-- same boundary, leaves the projected transition unchanged.
+pub same : {i j : ℕ} {xs ys us vs : List Stage} {a : M.Agent}
+    → Step i xs a ys
+    → Step j us a vs
+    → (seen : ℕ) → project xs seen ≡ project us seen
+    → project ys seen ≡ project vs seen
+same {a = a} one two seen eq = update one seen ∙ ap (bump a) eq ∙ sym (update two seen)
+
+pub swap : (a b : Stage) (xs : List Stage) (seen : ℕ)
+    → project (a ∷ b ∷ xs) seen ≡ project (b ∷ a ∷ xs) seen
+swap add add _ _ = refl
+swap add wake _ _ = refl
+swap add retire _ _ = refl
+swap add dead _ _ = refl
+swap wake add _ _ = refl
+swap wake wake _ _ = refl
+swap wake retire _ _ = refl
+swap wake dead _ _ = refl
+swap retire add _ _ = refl
+swap retire wake _ _ = refl
+swap retire retire _ _ = refl
+swap retire dead _ _ = refl
+swap dead add _ _ = refl
+swap dead wake _ _ = refl
+swap dead retire _ _ = refl
+swap dead dead _ _ = refl
+
+-- Determinism for a fixed index. At a dead or missing slot the default
+-- entry below cannot witness a Step, since its agent is not a worker.
+abbrev which : ℕ → List Stage → M.Agent
+which _ [] = M.parent
+which zero (add ∷ _) = M.add
+which zero (wake ∷ _) = M.wake
+which zero (retire ∷ _) = M.retire
+which zero (dead ∷ _) = M.parent
+which (suc i) (_ ∷ xs) = which i xs
+
+abbrev replace : ℕ → List Stage → List Stage
+replace _ [] = []
+replace zero (add ∷ xs) = wake ∷ xs
+replace zero (wake ∷ xs) = retire ∷ xs
+replace zero (retire ∷ xs) = dead ∷ xs
+replace zero (dead ∷ xs) = dead ∷ xs
+replace (suc i) (h ∷ xs) = h ∷ replace i xs
+
+fixed : {i : ℕ} {xs ys : List Stage} {a : M.Agent}
+    → Step i xs a ys
+    → (a ≡ which i xs) × (ys ≡ replace i xs)
+fixed (adds _) = (refl, refl)
+fixed (signals _) = (refl, refl)
+fixed (leaves _) = (refl, refl)
+fixed (later h s) = let (act, output) = fixed s in (act, ap (λ xs. h ∷ xs) output)
+
+pub unique : {i : ℕ} {xs ys zs : List Stage} {a b : M.Agent}
+    → Step i xs a ys
+    → Step i xs b zs
+    → (a ≡ b) × (ys ≡ zs)
+unique one two = let (a, y) = fixed one in let (b, z) = fixed two in (a ∙ sym b, y ∙ sym z)
+
+-- Construct one labelled representative of every pool satisfying the
+-- three counter inequalities. The live reader's observation is preserved.
+abbrev pool : ℕ → ℕ → ℕ → ℕ → ℕ → M.Pool
+pool m w u r seen = record { made = m; word = w; wakes = u; retired = r; seen = seen }
+
+slots : (m w u r s : ℕ) → w ≤ m → u ≤ w → r ≤ u → (xs : List Stage) × project xs s ≡ pool m w u r s
+slots zero zero zero zero _ _ _ _ = ([], refl)
+slots zero (suc _) _ _ _ bad _ _ = absurd (omega only bad)
+slots _ zero (suc _) _ _ _ bad _ = absurd (omega only bad)
+slots _ _ zero (suc _) _ _ _ bad = absurd (omega only bad)
+slots (suc m) zero zero zero s _ _ _ =
+    let (xs, eq) = slots m 0 0 0 s omega omega omega in (add ∷ xs, ap (include add) eq)
+slots (suc m) (suc w) zero zero s a _ _ =
+    let (xs, eq) = slots m w 0 0 s (omega only a) omega omega in (wake ∷ xs, ap (include wake) eq)
+slots (suc m) (suc w) (suc u) zero s a b _ =
+    let (xs, eq) = slots m w u 0 s (omega only a) (omega only b) omega in
+    (retire ∷ xs, ap (include retire) eq)
+slots (suc m) (suc w) (suc u) (suc r) s a b c =
+    let (xs, eq) = slots m w u r s (omega only a) (omega only b) (omega only c) in
+    (dead ∷ xs, ap (include dead) eq)
+
+pub realize : (p : M.Pool) → Counted p → (xs : List Stage) × project xs p.seen ≡ p
+realize p (a, b, c) = slots p.made p.word p.wakes p.retired p.seen a b c
+
+live_of_enabled : (pc : M.PC) (p : M.Pool) (a : M.Agent) → M.can pc p a ≡ true → M.live pc ≡ true
+live_of_enabled M.entry _ _ _ = refl
+live_of_enabled M.fork _ _ _ = refl
+live_of_enabled (M.poll _) _ _ _ = refl
+live_of_enabled (M.finish _) _ _ _ = refl
+live_of_enabled (M.stopped _) _ _ bad = absurd (false≢true bad)
+
+pub backward : (n : ℕ) (result : O.Outcome) (pc : M.PC) (j : ℕ) (p : M.Pool) (xs : List Stage)
+    → project xs p.seen ≡ p
+    → (a : M.Agent) → Worker a
+    → M.can pc p a ≡ true
+    → (i : ℕ) × (ys : List Stage) × Step i xs a ys
+      × (M.step n result (M.at pc j p) (M.issue a) ≡ M.at (resume a pc) j (project ys p.seen))
+backward n result pc j p xs eq a w ok =
+    let (i, ys, step) = pick xs p.seen pc a w (ap (λ q. M.can pc q a) eq ∙ ok) in
+    (i, ys, step,
+      ap (λ q. M.step n result (M.at pc j q) (M.issue a)) (sym eq)
+        ∙ forward n result step p.seen pc j (live_of_enabled pc p a ok))
+
+pub size : (xs : List Stage) (s : ℕ) → (project xs s).made ≡ length xs
+size [] _ = refl
+size (add ∷ xs) s = ap suc (size xs s)
+size (wake ∷ xs) s = ap suc (size xs s)
+size (retire ∷ xs) s = ap suc (size xs s)
+size (dead ∷ xs) s = ap suc (size xs s)
+
+pub valid_index : {i : ℕ} {xs ys : List Stage} {a : M.Agent} → Step i xs a ys → i < length xs
+valid_index (adds _) = omega
+valid_index (signals _) = omega
+valid_index (leaves _) = omega
+valid_index (later _ step) = omega only (valid_index step)
+
+pub reader : (xs : List Stage) (s : ℕ) → (project xs s).seen ≡ s
+reader [] _ = refl
+reader (add ∷ xs) s = reader xs s
+reader (wake ∷ xs) s = reader xs s
+reader (retire ∷ xs) s = reader xs s
+reader (dead ∷ xs) s = reader xs s
+
+pub publish : (xs : List Stage) (s : ℕ) → project xs (suc s) ≡ M.propagate (project xs s)
+publish [] _ = refl
+publish (add ∷ xs) s = ap (include add) (publish xs s)
+publish (wake ∷ xs) s = ap (include wake) (publish xs s)
+publish (retire ∷ xs) s = ap (include retire) (publish xs s)
+publish (dead ∷ xs) s = ap (include dead) (publish xs s)
+
+-- Lift a whole run, choosing indices consistently across time. Stuttering
+-- leaves every slot unchanged. A changed slot witnesses a real Step.
+pub data Motion (xs : List Stage) : M.Action → List Stage → Type 0 where
+  stays : (a : M.Action) → Motion xs a xs
+  creates : Motion xs (M.issue M.parent) (xs ++ [ add ])
+  advances : {a : M.Agent} {ys : List Stage} (i : ℕ) → Step i xs a ys → Motion xs (M.issue a) ys
+
+abbrev Represents : M.Pool → List Stage → Type 0
+Represents p xs = project xs p.seen ≡ p
+
+abbrev Result : List Stage → M.Action → M.Pool → Type 0
+Result xs a q = (ys : List Stage) × Motion xs a ys × Represents q ys
+
+origin : (xs : List Stage) (p : M.Pool) → Represents p xs → p.made ≡ 0 → Represents M.empty xs
+origin [] _ _ _ = refl
+origin (h ∷ xs) p eq none =
+    absurd (omega only (sym (size (h ∷ xs) p.seen) ∙ ap (λ q. q.made) eq ∙ none))
+
+mod _ (xs : List Stage) (p : M.Pool) (eq : Represents p xs) where
+  unchanged : (a : M.Action) → Result xs a p
+  unchanged a = (xs, stays a, eq)
+
+  created : Result xs (M.issue M.parent) (M.grow p)
+  created = (xs ++ [ add ], creates, grow xs p.seen ∙ ap M.grow eq)
+
+  published : Result xs (M.issue M.publish) (M.propagate p)
+  published = (xs, stays (M.issue M.publish), publish xs p.seen ∙ ap M.propagate eq)
+
+  moved : (a : M.Agent) → room a p ≡ true → Result xs (M.issue a) (bump a p)
+  moved a ok =
+      let (i, ys, step) = select xs p.seen a (ap (room a) eq ∙ ok) in
+      let same_seen : p.seen ≡ (bump a p).seen = keeps a in
+      (ys, advances i step, ap (project ys) (sym same_seen) ∙ update step p.seen ∙ ap (bump a) eq)
+    where
+      keeps : (a : M.Agent) → p.seen ≡ (bump a p).seen
+      keeps M.parent = refl
+      keeps M.add = refl
+      keeps M.wake = refl
+      keeps M.retire = refl
+      keeps M.publish = refl
+
+  mod _ (n : ℕ) (o : O.Outcome) (j : ℕ) where
+    parent_move : (pc : M.PC)
+        → I.Good n o (M.at pc j p)
+        → Result xs (M.issue M.parent) (M.control n o pc j p).pool
+    parent_move M.entry good = (xs, stays _, origin xs p eq good.where_at.1)
+    parent_move M.fork _ =
+        I.split p.made (M.grants n o)
+          (λ b.
+            Result xs (M.issue M.parent)
+              (cond b (M.at (cond (ltb (suc p.made) n) M.fork (M.poll M.load)) (suc j) (M.grow p))
+                (M.at (M.finish 2) (suc j) p)).pool)
+          (λ _. created) λ _. unchanged _
+    parent_move (M.poll M.load) _ = unchanged _
+    parent_move (M.poll M.compare) _ = unchanged _
+    parent_move (M.poll M.parked) _ = unchanged _
+    parent_move (M.finish _) _ = unchanged _
+    parent_move (M.stopped _) _ = unchanged _
+
+    acting : (pc : M.PC)
+        → I.Good n o (M.at pc j p)
+        → (a : M.Action) → Result xs a (M.active_step n o pc j p a).pool
+    acting pc g (M.issue M.parent) = parent_move pc g
+    acting _ _ (M.issue M.add) =
+        I.split p.word p.made (λ b. Result xs (M.issue M.add) (cond b (M.inc p) p))
+          (λ lt. moved M.add ((ltb-eq-true_iff _ _).1 lt)) λ _. unchanged _
+    acting pc _ (M.issue M.wake) =
+        I.split p.wakes p.word
+          (λ b.
+            Result xs (M.issue M.wake)
+              (cond b (M.at (M.unblock pc) j (M.signal p)) (M.at pc j p)).pool)
+          (λ lt. moved M.wake ((ltb-eq-true_iff _ _).1 lt)) λ _. unchanged _
+    acting _ _ (M.issue M.retire) =
+        I.split p.retired p.wakes (λ b. Result xs (M.issue M.retire) (cond b (M.leave p) p))
+          (λ lt. moved M.retire ((ltb-eq-true_iff _ _).1 lt)) λ _. unchanged _
+    acting _ _ (M.issue M.publish) =
+        I.split p.seen p.word (λ b. Result xs (M.issue M.publish) (cond b (M.propagate p) p))
+          (λ _. published) λ _. unchanged _
+    acting _ _ M.kill = unchanged _
+    acting _ _ M.interrupt = unchanged _
+    acting _ _ M.idle = unchanged _
+
+    change : (pc : M.PC)
+        → I.Good n o (M.at pc j p)
+        → (a : M.Action) → Result xs a (M.move n o pc j p a).pool
+    change M.entry = acting M.entry
+    change M.fork = acting M.fork
+    change (M.poll q) = acting (M.poll q)
+    change (M.finish rc) = acting (M.finish rc)
+    change (M.stopped _) = λ _ a. unchanged a
+
+mod _ (n : ℕ) (o : O.Outcome) (r : S.Run) where
+  pub record History : Type 0 where
+    pub at : ℕ → List Stage
+    pub starts : at 0 ≡ []
+    pub exact : (t : ℕ) → project (at t) (S.state n o r t).pool.seen ≡ (S.state n o r t).pool
+    pub follows : (t : ℕ) → Motion (at t) (r.choice t) (at (suc t))
+
+  mod _ (pos : 0 < n) (valid : O.admissible n o) where
+    abbrev state : ℕ → M.State
+    state = S.state n o r
+
+    abbrev Labels : ℕ → Type 0
+    Labels t = (xs : List Stage) × Represents (state t).pool xs
+
+    advance : (t : ℕ) (now : Labels t) → Result now.0 (r.choice t) (state (suc t)).pool
+    advance t now =
+        change now.0 (state t).pool now.1 n o (state t).calls (state t).pc
+          (S.holds n o r pos valid t) (r.choice t)
+
+    abbrev labels : (t : ℕ) → Labels t
+    labels zero = ([], refl)
+    labels (suc t) = let next = advance t (labels t) in (next.0, next.2)
+
+    pub history : History
+    history = record {
+      at = λ t. (labels t).0;
+      starts = refl;
+      exact = λ t. (labels t).1;
+      follows = λ t. (advance t (labels t)).1;
+    }
+
+-- The 'stays' case of Motion cannot hide an enabled worker dispatch.
+abbrev Delivered : List Stage → M.Action → List Stage → Type 0
+Delivered xs (M.issue a) ys = Worker a → (xs ≡ ys → ⊥) → (i : ℕ) × Step i xs a ys
+Delivered _ _ _ = Unit
+
+delivered : {xs ys : List Stage} {a : M.Action} → Motion xs a ys → Delivered xs a ys
+delivered (stays (M.issue _)) = λ _ bad. absurd (bad refl)
+delivered (stays M.kill) = tt
+delivered (stays M.idle) = tt
+delivered (stays M.interrupt) = tt
+delivered creates = λ bad _. absurd bad
+delivered (advances i step) = λ _ _. (i, step)
+
+different : (p : M.Pool) (a : M.Agent) (xs : List Stage)
+    → Worker a
+    → Represents p xs
+    → Represents (bump a p) xs
+    → ⊥
+different p M.add _ _ eq done = absurd (omega only (ap (λ q. q.word) (sym eq ∙ done)))
+different p M.wake _ _ eq done = absurd (omega only (ap (λ q. q.wakes) (sym eq ∙ done)))
+different p M.retire _ _ eq done = absurd (omega only (ap (λ q. q.retired) (sym eq ∙ done)))
+different _ M.publish _ bad _ _ = absurd bad
+different _ M.parent _ bad _ _ = absurd bad
+
+mod _ (n : ℕ) (o : O.Outcome) (r : S.Run) (h : History n o r) (t : ℕ) where
+  abbrev before : M.State
+  before = S.state n o r t
+
+  abbrev after : M.State
+  after = S.state n o r (suc t)
+
+  pub served : (a : M.Agent)
+      → Worker a
+      → M.can before.pc before.pool a ≡ true
+      → r.choice t ≡ M.issue a
+      → (i : ℕ) × Step i (h.at t) a (h.at (suc t))
+  served a w ok choice =
+      let live = live_of_enabled before.pc before.pool a ok in
+      let allowed = sym (can before.pc before.pool a live w) ∙ ok in
+      let eq : after.pool ≡ bump a before.pool =
+        ap (λ s. s.pool)
+          (ap (M.step n o before) choice
+            ∙ active n o before.pc before.calls before.pool a live
+            ∙ run n o before.pc before.calls before.pool a w allowed) in
+      let motion = subst (λ act. Motion (h.at t) act (h.at (suc t))) choice (h.follows t) in
+      let post = subst (λ pool. Represents pool (h.at (suc t))) eq (h.exact (suc t)) in
+      delivered motion w λ same.
+        different before.pool a (h.at (suc t)) w (subst (Represents before.pool) same (h.exact t))
+          post
+
+constant_size : {i : ℕ} {xs ys : List Stage} {a : M.Agent} → Step i xs a ys → length xs ≡ length ys
+constant_size (adds _) = refl
+constant_size (signals _) = refl
+constant_size (leaves _) = refl
+constant_size (later _ step) = ap suc (constant_size step)
+
+fresh : {xs ys : List Stage} {a : M.Action}
+    → Motion xs a ys
+    → length xs < length ys
+    → ys ≡ xs ++ [ add ]
+fresh (stays _) bad = absurd (omega only bad)
+fresh creates _ = refl
+fresh (advances _ step) bad = absurd (omega only (bad, constant_size step))
+
+mod _ (n : ℕ) (o : O.Outcome) (r : S.Run) (h : History n o r) where
+  pub count : (t : ℕ) → length (h.at t) ≡ (S.state n o r t).pool.made
+  count t = sym (size (h.at t) (S.state n o r t).pool.seen) ∙ ap (λ pool. pool.made) (h.exact t)
+
+  pub cloned : (t : ℕ)
+      → (S.state n o r t).pool.made < (S.state n o r (suc t)).pool.made
+      → h.at (suc t) ≡ h.at t ++ [ add ]
+  cloned t grew = fresh (h.follows t) (omega only (count t, count (suc t), grew))

@@ -1,0 +1,19 @@
+{
+  "name": "RattleThreadFamily",
+  "mounts": {
+    "RattleMachine": "../../../rattle/logic/semantics/machine",
+    "RattleDenotation": "../../../rattle/logic/semantics/denotation",
+    "RattleTrees": "../../../rattle/logic/semantics/trees",
+    "std": "../../../antt/lib",
+    "native": "../../../antt/lib/native",
+    "RattleBehavior": "../../../rattle/compiler/backend/refinement/behavior",
+    "RattleArmProof": "../../proof",
+    "RattleThreadMir": "../mir",
+    "RattleThreadFair": "../fair"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

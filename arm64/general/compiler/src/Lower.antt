@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Independent emission from structured upstream MIR. This path never
+-- consumes the experimental compiler's textual MIR or assembly.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌*◌, ◌-◌
+use RattleLanguage.Syntax as M
+use ArmTranslation.Layout as A
+from ArmTranslation.Layout use Block, Link, op, raw, empty, invalid, fault, ◌▷◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub width : M.Ty → ℕ
+width M.unit = 0
+width M.bool = 1
+width (M.int M.u8) = 8
+width (M.int M.u16) = 16
+width (M.int M.u32) = 32
+width (M.int M.u64) = 64
+width M.usize = 64
+width _ = invalid
+
+abbrev bad : Block
+bad = op invalid
+
+abbrev mask : ℕ → Block
+mask bits = cond (eqb bits 64) empty (op (0x92400129 + 1024 * (bits - 1)))
+
+abbrev compare : ℕ → Block
+compare code = raw [ 0xeb0a013f, code ]
+
+mod _ (link : Link) where
+  abbrev pub binary : M.BinaryOp → ℕ → Block
+  binary (M.add M.strict) _ = op 0xab0a0129 ▷ fault link 0x54000002
+  binary (M.sub M.strict) _ = op 0xeb0a0129 ▷ fault link 0x54000003
+  binary (M.mul M.strict) _ = op 0x9bca7d2b ▷ fault link 0xb500000b ▷ op 0x9b0a7d29
+  binary (M.div M.strict) _ = fault link 0xb400000a ▷ raw [ 0x9aca092b, 0xaa0b03e9 ]
+  binary (M.rem M.strict) _ = fault link 0xb400000a ▷ raw [ 0x9aca092b, 0x9b0aa569 ]
+  binary (M.shl M.strict) k =
+      op (0xf100015f + 1024 * k) ▷ fault link 0x54000002 ▷ op 0x9aca2129 ▷ mask k
+  binary (M.shr M.strict) k =
+      op (0xf100015f + 1024 * k) ▷ fault link 0x54000002 ▷ op 0x9aca2529
+  binary M.bit_and _ = op 0x8a0a0129
+  binary M.bit_or _ = op 0xaa0a0129
+  binary M.bit_xor _ = op 0xca0a0129
+  binary M.eq _ = compare 0x9a9f17e9
+  binary M.ne _ = compare 0x9a9f07e9
+  binary M.lt _ = compare 0x9a9f27e9
+  binary M.le _ = compare 0x9a9f87e9
+  binary M.gt _ = compare 0x9a9f97e9
+  binary M.ge _ = compare 0x9a9f37e9
+  binary _ _ = bad
+
+  mod _ (types : List M.Ty) where
+    abbrev n : ℕ
+    n = length types
+
+    abbrev local : ℕ → ℕ
+    local i = width (get_or types i M.raw_pointer)
+
+    abbrev arg : ℕ → M.Operand → Block
+    arg r (M.copy i) = cond (ltb (local i) invalid) (A.read link n i r) bad
+    arg r (M.constant _ v) = A.mov r v
+
+    abbrev args : ℕ → List M.Operand → Block
+    args _ [] = empty
+    args r (x ∷ rest) = cond (ltb r 8) (arg r x ▷ args (suc r) rest) bad
+
+    abbrev rhs : M.Rvalue → Block
+    rhs (M.operand x) = arg 9 x
+    rhs (M.load (M.deref (M.copy i) _)) = A.read link n i 9
+    rhs (M.cast _ _ x) = arg 9 x
+    rhs (M.unary M.not t x) = arg 9 x ▷ op 0xaa2903e9 ▷ mask (width t)
+    rhs (M.binary b t x y) = arg 9 x ▷ arg 10 y ▷ binary b (width t)
+    rhs _ = bad
+
+    abbrev store : ℕ → Block
+    store i = cond (ltb (local i) invalid)
+        (A.check_width link (local i) ▷ A.write n i 9) bad
+
+    abbrev pub body : M.Body → Block
+    body M.skip = empty
+    body (M.seq (M.assign i x) rest) = rhs x ▷ store i ▷ body rest
+    body (M.seq (M.with_storage i _ b) rest) = A.clear n i ▷ body b ▷ body rest
+    body (M.seq (M.store (M.deref (M.copy i) _) x) rest) = arg 9 x ▷ A.write n i 9 ▷ body rest
+    body (M.seq (M.call i (M.function id []) xs) rest) =
+        args 0 xs ▷ A.before link (link.checks id) ▷ A.link_to (link.symbol id)
+          ▷ op (cond (eqb (local i) 0) 0xaa1f03e9 0xaa0003e9) ▷ store i ▷ body rest
+    body (M.seq (M.block b) rest) = A.block (body b) ▷ body rest
+    body (M.seq (M.loop b) rest) = A.loop (body b) ▷ body rest
+    body (M.seq (M.cond x a b) rest) = arg 9 x ▷ A.choose (body a) (body b) ▷ body rest
+    body (M.seq (M.return x) _) = arg 0 x ▷ A.epilogue
+    body (M.seq (M.exit depth) _) = A.leave depth
+    body (M.seq M.unreachable _) = A.jump link.trap
+    body _ = bad
+
+  abbrev pub function : ℕ → M.Function → List ℕ
+  function id f =
+      let types = M.local_types f in
+      let p = length f.parameters in
+      let v = length f.variables in
+      let before = A.prologue p v ▷ body types f.body ▷ A.jump link.trap in
+      let pos = link.symbol id in
+      cond (leb p 8 && leb (length types) 453 && ltb pos invalid)
+        ((before ▷ A.finish (p + v)).at pos (pos + before.size) [])
+        [ invalid ]
+
+  abbrev pub workers : List (ℕ × ℕ) → Block
+  workers [] = raw [ 0xd4200000, 0x17ffffff ]
+  workers ((key, id) ∷ rest) =
+      cond (ltb key 4096)
+        (op (0xf100013f + key * 1024)
+          ▷ A.relative (λ pc _ _. A.near 0x54000000 pc (link.symbol id)) ▷ workers rest) bad
+
+  abbrev pub dispatcher : ℕ → List (ℕ × ℕ) → List ℕ
+  dispatcher pos entries = (raw [ 0xaa0003e9, 0xaa0103e0 ] ▷ workers entries).at pos 0 []

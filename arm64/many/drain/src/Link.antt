@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Derive the entire observational timeline from the actual interleaving.
+-- No final status, completion time or ledger is supplied by the caller.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+use ManyDrain.Machine as M
+use ManyDrain.Progress as P
+use ManyDrain.View as V
+use ManyJoin as J
+use ManyJoinLink as L
+use ManyJoinLink.Timeline as T
+use ManyJoinLink.Unmap as U
+from RattleArmProof.Fair use MayShow
+from RattleBehavior.Behavior use Behavior, Explanation, HangingCalls
+use RattleManyFair.Bridge as B
+use RattleManyFair.Observation as O
+from native.Nat use le_dest, add-suc, add-zero
+from native.Bool use leb, leb-eq-true_iff, leb-eq-false_iff
+from std.Bool use cond, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+split : (i j : ℕ) → (i < j) ⊎ (j ≤ i)
+split i j = omega
+
+mod _ {n : ℕ} where
+  closed : (s : M.State n) → M.Ended s → 1 ≤ V.close s
+  closed (M.stopped _ _ _) _ = omega
+  closed _ impossible = absurd impossible
+
+  abbrev Relation : M.State n → M.State n → Type 0
+  Relation a b = (V.level a ≤ V.level b) × (V.close a ≤ V.close b)
+      × ((result : O.Outcome) → V.Fits n result b → V.Fits n result a)
+
+  one : {a b : M.State n} → M.Step n a b → Relation a b
+  one (M.pause _) = (omega, omega, λ _ it. it)
+  one (M.act m) = ((V.forward m).0, (V.forward m).1, λ result. V.reflects n result m)
+
+  mod _ (r : P.Run n) where
+    abbrev pub actual : Behavior
+    actual t = V.snapshot (r.state t)
+
+    many : (i d : ℕ) → Relation (r.state i) (r.state (i + d))
+    many i zero = subst (λ u. Relation (r.state i) (r.state u)) (sym (add-zero i))
+        (omega, omega, λ _ it. it)
+    many i (suc d) =
+        let a = many i d in
+        let b = one (r.step (i + d)) in
+        subst (λ u. Relation (r.state i) (r.state u)) (sym (add-suc i d))
+          (omega only (a.0, b.0), omega only (a.1, b.1), λ s it. a.2 s (b.2 s it))
+
+    between : (i j : ℕ) → i ≤ j → Relation (r.state i) (r.state j)
+    between i j before =
+        let (gap, same) = le_dest before in
+        subst (λ t. Relation (r.state i) (r.state t)) same (many i gap)
+
+    record Cut : Type 0 where
+      time : ℕ
+      early : (t : ℕ) → t < time → V.close (r.state t) < 1
+      late : (t : ℕ) → time ≤ t → 1 ≤ V.close (r.state t)
+
+    find : (t : ℕ) → 1 ≤ V.close (r.state t) → Cut
+    find zero high = record {
+      time = 0;
+      early = λ _ bad. absurd (omega only bad);
+      late = λ t h. omega only (high, (between 0 t h).1);
+    }
+    find (suc k) high = elim (split (V.close (r.state k)) 1) [
+      | inr earlier ↦ find k earlier
+      | inl low ↦ record {
+        time = suc k;
+        early = λ t h. omega only (low, (between t k (omega only h)).1);
+        late = λ t h. omega only (high, (between (suc k) t h).1);
+      }
+    ]
+
+    mod _ (t : ℕ) (ended : M.Ended (r.state t)) (result : O.Outcome)
+        (fits : V.Fits n result (r.state t)) where
+      agree_at : (u : ℕ) → V.Fits n result (r.state u)
+      agree_at u = elim (split u t) [
+        | inl early ↦ (between u t (omega only early)).2 result fits
+        | inr late ↦ subst (V.Fits n result) (sym (P.stable r t ended u late)) fits
+      ]
+
+      abbrev cut : Cut
+      cut = find t (closed (r.state t) ended)
+
+      before_exit : (u : ℕ) → O.stop n result ≤ V.level (r.state u) → cut.time ≤ u
+      before_exit u over = elim (split u cut.time) [
+        | inl early ↦ absurd (omega only (cut.early u early,
+              V.after_close n result (r.state u) (agree_at u) over))
+        | inr late ↦ late
+      ]
+
+      abbrev timeline : T.Timeline n result
+      timeline = record {
+        level = λ u. V.level (r.state u);
+        initial = ap V.level r.starts;
+        forward = λ i j h. (between i j h).0;
+        eventual = (t, V.done n result (r.state t) fits ended);
+        release = cut.time;
+        all_attempted = V.ready n result (r.state cut.time) (agree_at cut.time) (cut.late cut.time omega);
+        before_exit = before_exit;
+      }
+
+      equivalent : (u : ℕ) → leb 1 (V.close (r.state u)) ≡ leb cut.time u
+      equivalent u = elim (split u cut.time) [
+        | inl early ↦ (leb-eq-false_iff _ _).1 (cut.early u early)
+            ∙ sym ((leb-eq-false_iff _ _).1 early)
+        | inr late ↦ (leb-eq-true_iff _ _).1 (cut.late u late)
+            ∙ sym ((leb-eq-true_iff _ _).1 late)
+      ]
+
+      matches : (u : ℕ) → actual u ≡ T.observe n result timeline u
+      matches u = V.agrees n result (r.state u) (agree_at u)
+        ∙ ap (λ b. U.with_cleanup (cond b (T.allocated result) false)
+              (O.canonical n result (V.level (r.state u)))) (equivalent u)
+
+pub record Total (n : ℕ) (r : P.Run n) : Type 0 where
+  pub time : ℕ
+  pub terminal : P.Terminal (r.state time)
+  pub stable : (u : ℕ) → time ≤ u → r.state u ≡ r.state time
+  pub refinement : L.Refinement n terminal.status terminal.pool
+  pub prefix : (u : ℕ) → MayShow (B.src n) (actual r u)
+  pub explains : (hang : HangingCalls) → Explanation (B.src n) hang (actual r)
+
+pub total : (n : ℕ) → 0 < n → n < J.limit → (r : P.Run n) → P.Fair r → Total n r
+total n positive small r fair =
+    let (t, ended) = P.terminates n positive small r fair in
+    let last = P.ending (r.state t) ended in
+    let matched = L.refine n positive small last.status last.pool last.history in
+    let fits = subst (V.Fits n matched.result) (sym last.exact)
+          (sym matched.status, matched.workers) in
+    let schedule = timeline r t ended matched.result fits in
+    let eq = matches r t ended matched.result fits in
+    record {
+      time = t;
+      terminal = last;
+      stable = P.stable r t ended;
+      refinement = matched;
+      prefix = λ u. subst (MayShow (B.src n)) (sym (eq u)) (matched.prefix schedule u);
+      explains = λ hang. subst (Explanation (B.src n) hang) (sym (λ j u. eq u j))
+          (matched.explains schedule hang);
+    }

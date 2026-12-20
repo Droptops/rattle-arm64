@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Prove one no-input scalar .rt program and its exact AArch64 Linux ELF."""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DRIVER = runpy.run_path(str(ROOT / "rattle-arm64"))
+TOOLS = ROOT.parents[1] / "target/release"
+ANTT, CORE = TOOLS / "antt", TOOLS / "antt-core"
+LIMITS = ["--step-limit", "2000000000", "--memory-limit", "12GiB",
+          "--process-memory", "24GiB", "-j", "4"]
+PROFILE = "aarch64-linux-static-4k-v3"
+EXACT = re.compile(r"\bensures \{ result ≡ (0|[1-9][0-9]{0,2}) \}")
+
+
+def require(condition, error):
+    if not condition:
+        raise ValueError(error)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def lit(data):
+    return "[ " + ", ".join(map(str, data)) + " ]"
+
+
+def project(folder, name):
+    doc = json.loads((ROOT / "proof/antt-project.json").read_text())
+    doc["name"] = name
+    doc["mounts"] = {k: str((ROOT / "proof" / v).resolve()) for k, v in doc["mounts"].items()}
+    doc["mounts"]["RattleArmProof"] = str(ROOT / "proof")
+    (folder / "src").mkdir(parents=True)
+    (folder / "antt-project.json").write_text(json.dumps(doc))
+    return folder / "src/Lib.antt"
+
+
+def normalized(folder, raw, expected):
+    # These are hints for the code generator and proof writer. The actual
+    # checker separately proves exact AST and typed MIR equalities.
+    path = project(folder, "Hints")
+    path.write_text(f"""from RattleArm use emit, lower
+from RattleArmProof.Contract use claims
+from RattleReference.Encoding.BuiltIn use Definition
+from RattleReference.Prelude use Bool, Text, Outcome, String, List, accepted, true, [], ◌∷◌, ℕ
+
+abbrev pub source : Text
+source = {lit(raw)}
+
+abbrev pub ast : Bool
+ast = claims source {expected}
+
+abbrev pub program : Outcome (ℕ × List Definition)
+program = lower source
+
+abbrev pub scalar : Outcome String
+scalar = emit source
+""")
+
+    def nf(name):
+        result = subprocess.run([ANTT, "nf", "--whole", "--step-limit", "2000000000",
+                                 "--memory-limit", "12GiB", "--process-memory", "24GiB",
+                                 path, name], text=True, capture_output=True, timeout=300)
+        require(result.returncode == 0, f"frontend {name} failed: " + (result.stderr + result.stdout)[:900])
+        value = result.stdout.strip().removeprefix("RattleReference.Prelude.Actions.")
+        if name == "ast":
+            require(value in ("true", "std.Bool.true"), "main must carry the single supported ensures clause")
+            return
+        require(value.startswith("accepted "), "reference frontend refused: " + value[:300])
+        return value.removeprefix("accepted ")
+
+    nf("ast")
+    ir = json.loads(nf("scalar"))
+    backend = DRIVER["Backend"](DRIVER["decode"](ir))
+    assembly = backend.assembly()
+    pair = nf("program")
+    # Accepted MIR only has constructors, numbers and record fields. Forbid
+    # arbitrary quoting, declarations, comments and user strings in this hint.
+    require(re.fullmatch(r"\([a-zA-Z0-9_.,;() \[\]{}=∷\n]+\)", pair) and
+            not re.search(r"\b(?:pub|abbrev|unfolding|axiom|mod|from|use)\b", pair),
+            "unexpected notation in the MIR exported by AnTT")
+    return pair, assembly, backend
+
+
+def header(size):
+    # ET_EXEC, ELFCLASS64, little-endian, EM_AARCH64, entry at first code byte.
+    hdr = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", 2, 183, 1,
+                      0x4000b0, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    load = struct.pack("<II6Q", 1, 5, 0, 0x400000, 0x400000, size, size, 65536)
+    stack = struct.pack("<II6Q", 0x6474e551, 6, 0, 0, 0, 0, 0, 16)
+    return hdr + load + stack
+
+
+def assemble(folder, asm):
+    # Resolve labels with the native linker, preserving the exact text later
+    # modeled. The assembler and linker supply evidence, not a trusted verdict.
+    obj, exe, code = (folder / s for s in ("app.o", "app.elf", "app.bin"))
+    subprocess.run(["as", "-o", obj, "-"], input=asm, text=True, check=True, timeout=60)
+    subprocess.run(["ld", "-static", "-z", "noexecstack", "-o", exe, obj],
+                   check=True, timeout=60)
+    DRIVER["native_elf"](exe)
+    subprocess.run(["objcopy", "-O", "binary", "-j", ".text", exe, code], check=True, timeout=60)
+    text = code.read_bytes()
+    return header(176 + len(text)) + text
+
+
+def source_status(raw):
+    require(0 < len(raw) <= 4096, "expected a 1..4096 byte .rt source file")
+    src = raw.decode("utf8")
+    found = list(EXACT.finditer(src))
+    require(len(found) == 1, "expected exactly one ensures { result ≡ N } on main")
+    other = EXACT.sub(" ", src)
+    require(other.isascii() and not re.search(
+        r"\b(?:requires|ensures|total_if|panics_only_if|ghost|unsafe|extern|prove|always|canceled|spec|for|macro_rules)\b|#|\w!\s*[{(\[]",
+        other), "unsupported annotation, macro or extra contract")
+    expected = int(found[0].group(1))
+    require(expected <= 255, "result outside u8")
+    return expected
+
+
+def tactics(body, args=()):
+    """Suggest separation-logic steps, always checked against real MIR by AnTT."""
+    import operator as ops
+    operations = {"add": ops.add, "sub": ops.sub, "mul": ops.mul, "div": ops.floordiv,
+                  "rem": ops.mod, "lt": ops.lt, "le": ops.le, "gt": ops.gt, "ge": ops.ge,
+                  "ne": ops.ne, "eq": ops.eq, "and": ops.and_, "or": ops.or_, "xor": ops.xor,
+                  "shl": ops.lshift, "shr": ops.rshift}
+    values = dict(enumerate(args))
+    steps = []
+
+    def value(expr):
+        op, *fields = expr
+        if op == "const":
+            return fields[1]
+        if op in ("load", "copy"):
+            require(fields[0] in values, "uninitialized scalar in proof search")
+            return values[fields[0]]
+        if op == "cast":
+            return value(fields[-1])
+        width = DRIVER["WIDTH"][fields[0]]
+        if op == "not":
+            return ((1 << width) - 1) ^ value(fields[1])
+        left, right = map(value, fields[1:])
+        require(op not in ("div", "rem") or right, "division by zero")
+        require(op not in ("shl", "shr") or right < width, "out-of-range shift")
+        require(op in operations, "unsupported scalar operation")
+        r = operations[op](left, right)
+        if op == "shl":
+            r %= 1 << width
+        require(0 <= r < 1 << width, "arithmetic out of range")
+        return int(r)
+
+    def walk(statements):
+        for op, *fields in statements:
+            require(len(steps) < 256, "separation proof too large")
+            if op == "block":
+                jump = walk(fields)
+                if jump is not None and jump > 0:
+                    return jump - 1
+            elif op == "storage":
+                i, _, inner = fields
+                steps.append(f'p{len(steps)} ← reserving "x{i}" "block{i}" refl')
+                values.pop(i, None)
+                jump = walk(inner)
+                steps.append(f'releasing "x{i}" "block{i}" refl (mono (points_room _ _ _) itself)')
+                values.pop(i, None)
+                if jump is not None:
+                    return jump
+            elif op == "store":
+                i, _, operand = fields
+                steps.append(f'storing "x{i}" refl itself')
+                values[i] = value(operand)
+            elif op == "set":
+                i, expr = fields
+                steps.append(f'loading _ _ "x{expr[1]}" refl itself' if expr[0] == "load"
+                             else "assigning refl")
+                values[i] = value(expr)
+            elif op == "if":
+                cond, yes, no = fields
+                take = value(cond)
+                steps.append("deciding " + ("true" if take else "false") + " refl refl")
+                jump = walk(yes if take else no)
+                if jump is not None:
+                    return jump
+            elif op == "exit":
+                return fields[0]
+            elif op == "ret":
+                steps.append("returning refl")
+            else:
+                raise ValueError(f"no universal MIR proof for {op} in a storage scope")
+    require(walk(body) is None, "exit outside block")
+    return "\n          ".join(steps)
+
+
+def expand(name, **items):
+    template = (ROOT / "proof" / (name + ".template")).read_text()
+    for key, val in items.items():
+        template = template.replace("@" + key + "@", str(val))
+    require("@" not in template, "incomplete proof template")
+    return template
+
+
+def triangle_table(n):
+    require(n <= 22, "sum does not fit in u8")
+    cases = range(n + 1)
+    rows = ["data Round : Type 0 where", "  " + " ".join(f"r{i}" for i in cases) + " : Round"]
+    for name, typename, select in (
+            ("counter", "ℕ", lambda i: i),
+            ("accumulated", "ℕ", lambda i: i * (i + 1) // 2),
+            ("remaining", "ℕ", lambda i: n - i),
+            ("next", "Round", lambda i: "r" + str(min(i + 1, n))),
+            ("more", "Bool", lambda i: "true" if i < n else "false")):
+        rows.append(f"\nabbrev {name} : Round → {typename}")
+        rows.extend(f"{name} r{i} = {select(i)}" for i in cases)
+    tests = [f"test_round r{i} = refl" for i in cases]
+    progress = [f"advance r{i} _ = (refl, refl, omega)" for i in range(n)]
+    progress.append(f"advance r{n} impossible = absurd (false≢true impossible)")
+    return dict(TABLE="\n".join(rows), TESTS="\n".join(tests), ADVANCES="\n".join(progress))
+
+
+def euclid_table(a, b):
+    # Candidate loop-head states only. The generated proof must establish
+    # initialization, both control paths, every update, descent and the exit.
+    pairs = []
+    while b:
+        pairs.append((a, b))
+        a, b = b, a % b
+    names = [f"round{i}" for i in range(len(pairs))] + ["done"]
+    states = ["data Phase : Type 0 where", "  " + " ".join(names) + " : Phase",
+              "\nabbrev operands : Phase → ℕ × ℕ"]
+    states.extend(f"operands {name} = ({x}, {y})" for name, (x, y) in zip(names, pairs + [(a, b)]))
+    states.append("\nabbrev remaining : Phase → ℕ")
+    states.extend(f"remaining {name} = {len(pairs)-i}" for i, name in enumerate(names))
+    iterations = "".join(expand("iteration", THIS=x, NEXT=y) for x, y in zip(names, names[1:]))
+    body = expand("euclid", FIRST=names[0], ITERATIONS=iterations)
+    return "\n".join(states), body.rstrip()
+
+
+def paired(pair, expected, backend):
+    """One exact call from main to a helper, with a checked row contract."""
+    match = re.fullmatch(r"\(3, RattleReference\.Encoding\.BuiltIn\.of_code 2 (record \{.*?\}) ∷ "
+                         r"RattleReference\.Encoding\.BuiltIn\.of_code 3 (record \{.*\}) ∷ \[\]\)",
+                         pair, re.S)
+    require(match and list(backend.fns) == [2, 3], "expected one helper and main")
+    argtypes, result, _, code = backend.fns[2]
+    require(result == "u8" and argtypes in (["u8"], ["u8", "u8"]), "unsupported helper signature")
+    unary = len(argtypes) == 1
+    try:
+        body = backend.fns[3][3][0][1][3]
+        if not unary:
+            body = body[0][3]
+        args = [body[i*2][2] for i in range(len(argtypes))]
+        require(all(v[:2] == ["const", "u8"] and type(v[2]) is int for v in args),
+                "expected literal arguments")
+    except (TypeError, IndexError) as exc:
+        raise ValueError("expected a single call with literal arguments") from exc
+    a = args[0][2]
+    common = dict(N=expected, A=a, HELPER=match[1], MAIN=match[2])
+    if unary:
+        return "\n" + expand("triangle", **common, **triangle_table(a))
+    b = args[1][2]
+    if "RattleLanguage.Syntax.loop " in match[1]:
+        table, steps = euclid_table(a, b)
+    else:
+        table = ""
+        steps = "            " + tactics(code, (a, b)).replace("\n", "\n  ")
+        steps += "\n            leaving [] refl (give refl))"
+    return "\n" + expand("pair", **common, B=b, TABLE=table, STEPS=steps)
+
+
+def separation(pair, expected, backend):
+    if len(backend.fns) > 1:
+        return paired(pair, expected, backend)
+    # Extract only a hint. The final 'refl' arguments force equality of all
+    # definitions and the entry, not just a convenient subterm.
+    match = re.fullmatch(r"\(2, RattleReference\.Encoding\.BuiltIn\.of_code 2 (record \{.*\}) ∷ \[\]\)",
+                         pair, re.S)
+    require(match and list(backend.fns) == [2], "storage proof currently requires main alone")
+    steps = tactics(backend.fns[2][3])
+    return f"""
+abbrev main_code : M.Function
+main_code = {match.group(1)}
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  main_goal : Goal [] main_code (main_function (spec 2 {expected}) 0) none
+  main_goal G B g _ _ _ =
+      implementing main_code [] (goal_contract (main_function (spec 2 {expected}) 0) none B g) nothing_known refl refl
+        λ _ _ _ _ _. do
+          {steps}
+          leaving [] refl (
+              choosing _ (number {expected}) (
+                add_emp
+                ⨾ mono (scalar_in ⦃B = G.runtime.builtins⦄ (Ty.int u8) (Value.int u8 (pos {expected})))
+                    (observed_always λ _. record {{ lower = refl }})))
+
+pub full_mir : Verified program.1 program.0 {expected}
+full_mir = verify program.1 program.0 {expected} well_typed main_code refl refl
+  λ R S. main_goal ⦃R = R⦄ ⦃S = S⦄
+"""
+
+
+def witness(raw, expected, pair, image, mode, backend):
+    require(176 < len(image) <= 16384 and len(image) % 4 == 0,
+            "bad image length or code too large")
+    code = list(struct.unpack_from("<" + "I" * ((len(image)-176)//4), image, 176))
+    unfold = ",\n    ".join((ROOT / "proof/syntax.txt").read_text().split())
+    imports = "separation.imports"
+    if len(backend.fns) > 1:
+        imports = "triangle.imports" if backend.fns.get(2, ([],))[0] == ["u8"] else "pair.imports"
+    proof = f"""-- Generated from exact source and ELF bytes. No foreign code or proof holes.
+from Prim.Native.Nat use ℕ
+from RattleArm use lower
+from RattleArmProof.Contract use claims
+from RattleArmProof.Typed use Valid, intro
+from RattleArmProof.Verdict use Certificate, trace
+from RattleArmProof.Machine use Exits, Run, Outcome, all_runs
+from RattleReference.Encoding.BuiltIn use Definition
+from RattleReference.Prelude use accepted, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from RattleArmProof.Refinement use Refines, refine, Whole, combine
+from RattleArmProof.Direct use Succeeds
+use RattleArmProof.Linux as Linux
+use RattleArmProof.Fair as Fair
+use RattleArmProof.Safety as Safety
+use RattleArmProof.Rights as Rights
+use RattleArmProof.Loader as Loader
+use RattleArmProof.Process as Process
+from RattleBehavior.Behavior use Explanation, HangingCalls, IsSafe
+{"from RattleArmProof.Direct use Verified, direct, succeeds, Outcomes, outcomes" if mode == "direct" else "from RattleArmProof.Possible use witness"}
+{(ROOT / "proof" / imports).read_text() if mode == "separation" else ""}
+
+unfolding Syntax = ({unfold})
+
+abbrev pub source : List ℕ
+source = {lit(raw)}
+
+abbrev pub program : ℕ × List Definition
+program = {pair}
+
+abbrev pub file_bytes : List ℕ
+file_bytes = {lit(image)}
+
+abbrev pub instructions : List ℕ
+instructions = {lit(code)}
+
+pub clause : claims source {expected} ≡ true
+unfolding Syntax
+clause = refl
+
+pub elaborated : lower source ≡ accepted program
+unfolding Syntax
+elaborated = refl
+
+pub well_typed : Valid program.1
+well_typed = intro _ refl refl refl
+
+pub certificate : Certificate source file_bytes {expected}
+certificate = record {{
+  entry = program.0;
+  defs = program.1;
+  words = instructions;
+  postcondition = clause;
+  lowering = elaborated;
+  upstream = well_typed;
+  mir_result = refl;
+  representable = refl;
+  encoding = refl;
+  arm_result = refl;
+}}
+
+pub execution : Exits instructions {expected}
+unfolding certificate
+execution = trace certificate
+
+pub terminates : (r : Run instructions) → Outcome instructions r {expected}
+terminates r = all_runs r execution
+
+pub successful : Succeeds program.1 program.0 {expected}
+successful = {"succeeds" if mode == "direct" else "witness"} program.1 program.0 {expected} refl
+
+pub refinement : Refines source file_bytes {expected}
+unfolding certificate
+refinement = refine certificate successful
+"""
+    if mode == "direct":
+        proof += f"""
+pub endings : Outcomes program.1 program.0 {expected}
+endings = outcomes program.1 program.0 {expected} omega refl
+
+pub full_mir : Verified program.1 program.0 {expected}
+full_mir = direct program.1 program.0 {expected} omega refl well_typed
+"""
+    if mode == "separation":
+        proof += separation(pair, expected, backend)
+    proof += f"""
+pub whole : Whole source file_bytes {expected} Verified
+unfolding certificate
+whole = combine Verified certificate successful full_mir
+
+pub parsed_elf : Loader.Loaded file_bytes instructions
+parsed_elf = Loader.accept file_bytes instructions refl refl
+
+pub permission_check : Rights.Checked instructions
+permission_check = refl
+
+pub main_entry : Linux.Entry (Linux.linked program.1) program.0
+main_entry = (refl, refl, refl)
+
+pub safe_mir : IsSafe (Fair.source (Linux.linked program.1) program.0 Linux.defaults)
+safe_mir = Safety.{mode} program.1 program.0 {expected} Linux.defaults refl full_mir
+
+pub is_compiled_from : Linux.IsCompiledFrom Linux.defaults (Linux.linked program.1) program.0 file_bytes
+is_compiled_from = Linux.compiled file_bytes instructions program.1 program.0 {expected}
+    parsed_elf permission_check execution successful main_entry
+
+pub operational : Linux.Ready file_bytes instructions (Linux.linked program.1) program.0
+operational = Linux.ready file_bytes instructions program.1 program.0 {expected}
+    parsed_elf permission_check execution successful safe_mir is_compiled_from
+
+pub every_fair_run : (hang : HangingCalls) (r : Process.Run instructions)
+    → Process.Fair r → Process.NeverKilled r
+    → Explanation (Fair.source (Linux.linked program.1) program.0 Linux.defaults) hang (Process.behavior r)
+every_fair_run = Linux.explains_run file_bytes instructions program.1 program.0 {expected}
+    parsed_elf permission_check execution successful
+"""
+    return proof
+
+
+def prove(folder, proof, mode):
+    cache = folder / "kernel-cache"
+    env = dict(os.environ, ANTT_CACHE_DIR=str(cache))
+    path = project(folder / "check", "Proof")
+    path.write_text(proof, encoding="utf8")
+    names = ["certificate", "execution", "terminates", "successful", "refinement"]
+    if mode == "direct":
+        names.append("endings")
+    names.extend(["full_mir", "whole", "parsed_elf", "permission_check", "main_entry",
+                  "safe_mir", "is_compiled_from", "operational", "every_fair_run"])
+    # As in upstream bootstrap/recheck, the statements library declares ac
+    # and lem. Every theorem below must have ZERO transitive axiom dependencies.
+    library = ["--allow-axioms", "Prim.Axiom.ac,Prim.Axiom.lem"]
+    show = [s for name in names for s in ("--show", "Proof." + name)]
+    elaborated = subprocess.run([ANTT, "check", *LIMITS, path.parent], env=env,
+                                capture_output=True, text=True, timeout=600)
+    if elaborated.returncode:
+        out = elaborated.stdout + elaborated.stderr
+        raise ValueError(f"antt refused the {mode} proof\n" + out[:1700] + (out[-500:] if len(out) > 1700 else ""))
+    summary, kernels, reports = [], [], []
+    previous = ""
+    # --show lists every dependency, so stream it instead of materializing
+    # a second copy of the full library for every exported statement.
+    with tempfile.TemporaryFile(dir=folder) as log:
+        checked = subprocess.run([CORE, "--kernel", "both", "--allow-native-ext", "nat,char,string",
+                                  *LIMITS, *library, *show, cache], env=env, stdout=log,
+                                 stderr=subprocess.PIPE, text=True, timeout=600)
+        if checked.returncode:
+            log.seek(max(0, log.tell() - 900))
+            raise ValueError("kernel replay failed\n" + checked.stderr[:800] +
+                             log.read().decode("utf8", "replace"))
+        log.seek(0)
+        for raw in log:
+            if raw.startswith(b"kernel:"):
+                kernels.append(raw.decode().strip())
+            if raw.startswith((b"kernel:", b"checked:", b"native extensions", b"passed")):
+                summary.append(raw.decode().strip())
+            if raw.startswith(b"-- it rests on "):
+                require(len(reports) < len(names), "unexpected theorem report")
+                name = names[len(reports)]
+                require(previous.startswith(f'"Proof.{name}" : '), f"missing statement for {name}: {previous[:200]}")
+                require(raw.rstrip().endswith(b"; axioms: none"), f"axiom dependency of {name}")
+                if name == "is_compiled_from":
+                    require('"RattleArmProof.Linux.IsCompiledFrom"' in previous and
+                            '"Proof.file_bytes"' in previous and '"Proof.program"' in previous,
+                            "unexpected compiler theorem: " + previous[:450])
+                    summary.append(previous)
+                reports.append(name)
+                summary.append(f"Proof.{name} " + raw.decode().strip())
+            previous = raw.rstrip().decode("utf8") if raw.startswith((b'"Proof.', b'passed')) else ""
+    require(kernels == ["kernel: new", "kernel: proved"] and previous == "passed" and reports == names,
+            "missing kernel or named proof")
+    return names, "\n".join(summary) + "\n"
+
+
+def read(folder, name, size):
+    path = folder / name
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size <= size,
+            f"unexpected bundle file {name}")
+    return path.read_bytes()
+
+
+def certify(args, tmp):
+    require(platform.system() == "Linux" and platform.machine() == "aarch64",
+            "requires native AArch64 Linux")
+    require(os.sysconf("SC_PAGE_SIZE") == 4096, "requires 4 KiB pages")
+    for path in (ANTT, CORE):
+        DRIVER["native_elf"](path)
+    build = args.action == "build"
+    if build:
+        dest = args.output.absolute()
+        require(not os.path.lexists(dest), "output already exists")
+        raw = args.input.read_bytes()
+    else:
+        dest = args.input.absolute()
+        raw = read(dest, "source.rt", 4096)
+    if not build and args.source:
+        require(args.source.read_bytes() == raw, "bundle and requested source differ")
+    expected = source_status(raw)
+    os.environ["ANTT_CACHE_DIR"] = str(tmp / "hint-cache")
+    pair, asm, backend = normalized(tmp / "hints", raw, expected)
+    mode = "separation" if "RattleLanguage.Syntax.with_storage " in pair else "direct"
+    image = assemble(tmp, asm) if build else read(dest, "program", 16384)
+    proof = witness(raw, expected, pair, image, mode, backend)
+    names, evidence = prove(tmp, proof, mode)
+    contents = {"source.rt": raw, "program": image, "Proof.antt": proof.encode("utf8")}
+    report = {"profile": PROFILE, "mode": mode, "exit_status": expected,
+              "sha256": {k: sha(v) for k, v in contents.items()},
+              "theorems": ["Proof." + name for name in names],
+              "kernels": ["new", "proved"], "axioms": [],
+              "upstream_MayEnd": True, "upstream_IsVerified": True, "upstream_IsCompiledFrom": False,
+              "arm64_IsCompiledFrom": True, "upstream_IsSafe": True,
+              "upstream_Explanation": True, "theorem": "RattleArmProof.Linux.IsCompiledFrom",
+              "scope": "static single-threaded A64, no input, exit only"}
+    contents["report.json"] = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode("utf8")
+    if build:
+        with tempfile.TemporaryDirectory(prefix=".cert-", dir=dest.parent) as scratch:
+            stage = Path(scratch) / "bundle"
+            stage.mkdir(mode=0o700)
+            for k, v in contents.items():
+                (stage / k).write_bytes(v)
+            (stage / "program").chmod(0o755)
+            (stage / "check.log").write_text(evidence)
+            require(not os.path.lexists(dest), "output already exists")
+            stage.rename(dest)
+    else:
+        for k, v in contents.items():
+            require(read(dest, k, len(v)) == v, f"bundle changed or noncanonical {k}")
+    if args.action == "run":
+        # Never reopen the bundle for execution. Use the exact in-memory
+        # bytes whose proof was checked, inside our private temp directory.
+        checked = tmp / "checked.elf"
+        checked.write_bytes(image)
+        checked.chmod(0o500)
+        result = subprocess.run([checked], timeout=10, stdin=subprocess.DEVNULL)
+        require(result.returncode == expected,
+                f"native execution returned {result.returncode}, expected {expected}")
+        print(f"PASS native execution returned {result.returncode}")
+    print(evidence, end="")
+    print(f"PASS {mode} {dest.name} | exit {expected} | sha256 {sha(image)}")
+    print("PASS ARM64 IsCompiledFrom | upstream IsVerified, IsSafe and fair-run Explanation\nScope: static A64, one thread, no input, Linux exit only")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True, dest="action")
+    for action in ("build", "check", "run"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("input", type=Path, metavar="SOURCE" if action == "build" else "BUNDLE")
+        if action == "build":
+            cmd.add_argument("-o", "--output", type=Path, required=True, metavar="NEW_BUNDLE")
+        else:
+            cmd.add_argument("--source", type=Path, help="also require the exact source file")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory(prefix="rattle-cert-") as tmp:
+            certify(args, Path(tmp))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print("rattle-cert:", error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

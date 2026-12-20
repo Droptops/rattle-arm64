@@ -1,0 +1,285 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleArmProof.Fair and RattleMachineTests.Run.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleArmLinuxProof.Heap use a_byte, defs, moved, refused
+from RattleArmLinuxProof.Model use program
+from RattleArmProof.Fair use MayShow, blank, source
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use
+    Behavior, Explains, Explanation, HangingCalls, MayAsk, Shows, Snapshot, Source, StartsIn,
+    Status, all_asks, at_most, exited, has_returned, is_running, refusals_in, running, takes_at_most
+from RattleBehavior.Budget use Usage, mapped_bytes, usage
+from RattleDenotation.Platform use Event, map_refused
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use all, bind
+from RattleMachine.Fairness use IsFair, Run, access_count, in_calls, is_runnable, missed_writes
+from RattleMachine.History use Message
+from RattleMachine.Machine use
+    MayEnd, State, Step, Steps, first_step, halted, is_asleep, no_steps, pauses, returned, start,
+    trace_of
+use RattleMachineTests.Run as R
+from RattleMachineTests.Script use no_scripts
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result, done
+from RattleTrees.Proofs.Tree use root-node
+from native.Bool use leb
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev p : Program
+p = program defs
+
+abbrev pub src : Source
+src = source p 2 defaults
+
+abbrev pub value : Bool → ℕ
+value ok = cond ok 7 1
+
+abbrev asked : Usage
+asked mapped_bytes = 4096
+asked _ = 0
+
+abbrev pub seen : Bool → Status → Snapshot
+seen ok status = record {
+  status = status;
+  trace = [];
+  ledger = record {
+    asked = asked;
+    refused_maps = λ has_size. cond ok 0 (cond (has_size 4096) 1 0);
+    refused_threads = 0;
+  };
+}
+
+pub record Shape (b : Behavior) (ok : Bool) : Type 0 where
+  pub mapped : ℕ
+  pub until : ℕ
+  pub ordered : mapped ≤ until
+  pub before : (t : ℕ) → t < mapped → b t ≡ blank running
+  pub during : (t : ℕ) → mapped ≤ t → t < until → b t ≡ seen ok running
+  pub after : (t : ℕ) → until ≤ t → b t ≡ seen ok (exited (value ok))
+
+abbrev events : Bool → List Event
+events ok = cond ok [] [ map_refused 1 ]
+
+abbrev final : Bool → State
+final ok = halted (returned (a_byte (value ok))) (events ok)
+
+mod _ {p : Program} where
+  record Extension (first last : State) : Type 0 where
+    run : Run p
+    initial : first ≡ run.state 0
+    since : ℕ
+    settled : (t : ℕ) → since ≤ t → run.state t ≡ last
+    misses : (t : ℕ) → since ≤ t → missed_writes (run.step t) ≡ []
+
+  mod _ (before : State) (run : Run p) (step : Step p before (run.state 0)) where
+    abbrev states : ℕ → State
+    states zero = before
+    states (suc t) = run.state t
+
+    abbrev prepend : Run p
+    prepend = record { state = states; step = elim [ zero ↦ step | suc t ↦ run.step t ] }
+
+  abbrev extend : {first last : State} → Steps p first last → Extension first last
+  extend (no_steps state) = record {
+    run = record { state = λ _. state; step = λ _. pauses state };
+    initial = refl;
+    since = 0;
+    settled = λ _ _. refl;
+    misses = λ _ _. refl;
+  }
+  extend {first} (first_step step rest) =
+      let tail = extend rest in
+      record {
+        run = prepend first tail.run (subst (Step p first) tail.initial step);
+        initial = refl;
+        since = suc tail.since;
+        settled = elim [
+          | zero ↦ λ never. absurd (omega only never)
+          | suc t ↦ λ late. tail.settled t (omega only late)
+        ];
+        misses = elim [
+          | zero ↦ λ never. absurd (omega only never)
+          | suc t ↦ λ late. tail.misses t (omega only late)
+        ];
+      }
+
+  -- Once halted there are neither runnable threads nor missed writes.
+  fair : {first : State} {ok : Bool} (it : Extension first (final ok)) (hang : HangingCalls)
+      → IsFair (in_calls hang) it.run
+  fair it hang = record {
+    to_threads = λ id now.
+        let late = now + it.since in
+        (late, omega,
+          λ ready. absurd (false≢true (
+              sym (ap (λ state. is_runnable (in_calls hang) state id) (it.settled late omega))
+              ∙ ready)));
+    to_writes = λ now. (it.since,
+        λ t late.
+          ap (all λ (write : Message). leb (access_count (it.run.state now)) write.access)
+            (it.misses t late));
+  }
+
+-- Keep the step list visible, including the intermediate map request.
+-- The ordinary by_running theorem hides its witness behind an opaque proof.
+mod _ (schedule : R.Schedule) where
+  abbrev Possible : Option (R.Ending p (no_scripts p)) → Type 0
+  Possible (some last) = MayEnd p src.main last.0 last.1
+  Possible none = Unit
+
+  abbrev possible_from : (memory : Memory)
+      → R.first_memory p (no_scripts p) ≡ done memory
+      → (finishes : R.Finishes p
+          (no_scripts p)
+          (R.state_of p (no_scripts p) (R.first_state p (no_scripts p) src.main schedule memory)))
+      → Possible (bind finishes λ finished. some finished.0)
+  possible_from _ _ none = tt
+  possible_from memory is_first (some (_, steps)) =
+      (R.state_of p (no_scripts p) (R.first_state p (no_scripts p) src.main schedule memory),
+        (R.placement p (no_scripts p), ap (start src.main) is_first ∙ rw root-node), steps tt)
+
+  abbrev possible : (first : Result Memory)
+      → R.first_memory p (no_scripts p) ≡ first
+      → Possible (R.ending_from p (no_scripts p) src.main schedule first)
+  possible (done memory) is_first = possible_from memory is_first (
+      R.run p (no_scripts p) 2000 schedule
+        (R.first_state p (no_scripts p) src.main schedule memory))
+  possible _ _ = tt
+
+abbrev Ends : Bool → Type 0
+Ends ok = MayEnd p src.main (returned (a_byte (value ok))) (events ok)
+
+abbrev path : (ok : Bool) → Ends ok
+path true = possible [] _ refl
+path false = possible [ (0, R.heap_is_full) ] _ refl
+
+abbrev trace : (ok : Bool) → Extension {p = p} (path ok).0 (final ok)
+trace ok = extend (path ok).2
+
+abbrev requests : State → ℕ
+requests (RattleMachine.Machine.running threads world) =
+    all_asks defaults (is_asleep world) threads mapped_bytes
+requests _ = 0
+
+-- At step two main has consumed its frame reservation and is ready for
+-- map_pages. MayAsk permits the executable to have already asked Linux.
+size : (ok : Bool) → requests ((trace ok).run.state 2) ≡ 4096
+size true = rw root-node
+size false = rw root-node
+
+abbrev Visible : State → Usage → Snapshot → Type 0
+Visible state used snapshot =
+    Shows state snapshot.status snapshot.trace
+    × MayAsk defaults state used snapshot.ledger.asked
+    × ((has_size : ℕ → Bool)
+        → refusals_in has_size (λ _. false) (trace_of state)
+          ≤ snapshot.ledger.refused_maps has_size)
+    × ((most : ℕ)
+        → refusals_in (at_most most) (takes_at_most defaults most) (trace_of state)
+          ≤ snapshot.ledger.refused_maps (at_most most) + snapshot.ledger.refused_threads)
+
+within_budget :
+    (state : State) (used : Usage) → requests state ≡ 4096 → MayAsk defaults state used asked
+within_budget (halted _ _) _ _ = tt
+within_budget (RattleMachine.Machine.running threads world) used same = elim [
+  | mapped_bytes ↦ omega only same
+  | _ ↦ omega
+]
+
+initial : (ok : Bool) → Explains src (trace ok).run 0 (blank running)
+initial true = (is_running, λ _. omega, λ _. omega, λ _. omega)
+initial false = (is_running, λ _. omega, λ _. omega, λ _. omega)
+
+middle : (ok : Bool) → Explains src (trace ok).run 2 (seen ok running)
+middle true = (is_running,
+    within_budget ((trace true).run.state 2) (usage defaults (trace true).run 2) (size true),
+    λ _. omega, λ _. omega)
+middle false = (is_running,
+    within_budget ((trace false).run.state 2) (usage defaults (trace false).run 2) (size false),
+    λ _. omega, λ _. omega)
+
+ending : (ok : Bool) (used : Usage) → Visible (final ok) used (seen ok (exited (value ok)))
+ending true _ = (has_returned, tt, λ _. omega, λ _. omega)
+ending false _ = (has_returned, tt, λ _. omega, λ _. omega)
+
+mod _ (ok : Bool) where
+  abbrev it : Extension {p = p} (path ok).0 (final ok)
+  it = trace ok
+
+  starts : StartsIn src (it.run.state 0)
+  starts = subst (StartsIn src) it.initial (path ok).1
+
+  last : (t : ℕ) → it.since ≤ t → Explains src it.run t (seen ok (exited (value ok)))
+  last t late =
+      subst (λ state. Visible state (usage defaults it.run t) (seen ok (exited (value ok))))
+        (sym (it.settled t late)) (ending ok (usage defaults it.run t))
+
+  pub after_map : MayShow src (seen ok running)
+  after_map = ∣ (it.run, 2, starts, middle ok) ∣₁
+
+pub before_map : MayShow src (blank running)
+before_map = ∣ ((trace true).run, 0, starts true, initial true) ∣₁
+
+-- For the terminal prefix alone, the existential MayEnd suffices.
+terminal : (ok : Bool) (ends : Ends ok) → MayShow src (seen ok (exited (value ok)))
+terminal ok ends =
+    let e = extend ends.2 in
+    ∣ (e.run, e.since, subst (StartsIn src) e.initial ends.1,
+      subst (λ state. Visible state (usage defaults e.run e.since) (seen ok (exited (value ok))))
+        (sym (e.settled e.since omega)) (ending ok (usage defaults e.run e.since))) ∣₁
+
+pub after_exit : (ok : Bool) → MayShow src (seen ok (exited (value ok)))
+after_exit true = terminal true moved
+after_exit false = terminal false refused
+
+-- Match any number of pauses to MIR time zero or two. At exit we jump
+-- past the byte return, then march through the halted suffix forever.
+mod _ (ok : Bool) (hang : HangingCalls) (b : Behavior) (shape : Shape b ok) where
+  abbrev Side : ℕ → Type 0
+  Side t = (t < shape.mapped) ⊎ ((shape.mapped ≤ t) × (t < shape.until)) ⊎ (shape.until ≤ t)
+
+  side : (t : ℕ) → Side t
+  side t = omega
+
+  abbrev stamp : (t : ℕ) → Side t → ℕ
+  stamp _ (inl _) = 0
+  stamp _ (inr (inl _)) = 2
+  stamp t (inr (inr _)) = (trace ok).since + t + 2
+
+  monotone : (t : ℕ) (a : Side t) (b : Side (suc t)) → stamp t a ≤ stamp (suc t) b
+  monotone _ (inl _) _ = omega
+  monotone _ (inr (inl (late, _))) (inl early) = absurd (omega only (late, early))
+  monotone _ (inr (inl _)) (inr (inl _)) = omega
+  monotone _ (inr (inl _)) (inr (inr _)) = omega
+  monotone _ (inr (inr late)) (inl early) = absurd (omega only (late, early, shape.ordered))
+  monotone _ (inr (inr late)) (inr (inl (_, early))) = absurd (omega only (late, early))
+  monotone _ (inr (inr _)) (inr (inr _)) = omega
+
+  unbounded : (n : ℕ) (s : Side (shape.until + n)) → n ≤ stamp (shape.until + n) s
+  unbounded _ (inl early) = absurd (omega only (early, shape.ordered))
+  unbounded _ (inr (inl (_, early))) = absurd (omega only early)
+  unbounded _ (inr (inr _)) = omega
+
+  matches : (t : ℕ) (s : Side t) → Explains src (trace ok).run (stamp t s) (b t)
+  matches t (inl early) =
+      subst (Explains src (trace ok).run 0) (sym (shape.before t early)) (initial ok)
+  matches t (inr (inl (late, early))) =
+      subst (Explains src (trace ok).run 2) (sym (shape.during t late early)) (middle ok)
+  matches t (inr (inr late)) =
+      subst (Explains src (trace ok).run ((trace ok).since + t + 2)) (sym (shape.after t late))
+        (last ok ((trace ok).since + t + 2) omega)
+
+  pub explain : Explanation src hang b
+  explain = record {
+    run = (trace ok).run;
+    starts = starts ok;
+    is_fair = fair {ok = ok} (trace ok) hang;
+    clock = λ t. stamp t (side t);
+    never_goes_back = λ t. monotone t (side t) (side (suc t));
+    never_stops = λ n. (shape.until + n, unbounded n (side (shape.until + n)));
+    explains = λ t. matches t (side t);
+  }

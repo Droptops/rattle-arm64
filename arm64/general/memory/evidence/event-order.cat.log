@@ -1,0 +1,1311 @@
+=== RING2_RELACQ ===
+Test RING2_RELACQ Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_RELACQ Never 0 3
+Time RING2_RELACQ 0.00
+Candidates RING2_RELACQ 4
+Hash=2606d72aa86b265b87a870df9609a5dc
+=== RING2_RELRCPC ===
+Test RING2_RELRCPC Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_RELRCPC Never 0 3
+Time RING2_RELRCPC 0.00
+Candidates RING2_RELRCPC 4
+Hash=4c77bcef3f40819ccba56d482c664fad
+=== RING2_RELEASE ===
+Test RING2_RELEASE Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_RELEASE Never 0 3
+Time RING2_RELEASE 0.00
+Candidates RING2_RELEASE 4
+Hash=cd1c9a03c3b7f05a96255bb5484246c1
+=== RING2_ACQUIRE ===
+Test RING2_ACQUIRE Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_ACQUIRE Never 0 3
+Time RING2_ACQUIRE 0.00
+Candidates RING2_ACQUIRE 4
+Hash=533bc46c00c9dd9d6158c9418e353e67
+=== RING2_PLAIN ===
+Test RING2_PLAIN Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_PLAIN Never 0 3
+Time RING2_PLAIN 0.00
+Candidates RING2_PLAIN 4
+Hash=e1559252809cb08e5f501c0621bbd66c
+=== RING2_DMB ===
+Test RING2_DMB Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_DMB Never 0 3
+Time RING2_DMB 0.00
+Candidates RING2_DMB 4
+Hash=8efe82dd24efa3b22d03d4124f080f83
+=== RING2_ST ===
+Test RING2_ST Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_ST Never 0 3
+Time RING2_ST 0.00
+Candidates RING2_ST 4
+Hash=7d9be5aa19176c1ac12923da3d528378
+=== RING2_ADD ===
+Test RING2_ADD Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_ADD Never 0 3
+Time RING2_ADD 0.00
+Candidates RING2_ADD 4
+Hash=60b3299947f0008798d642c01721ae33
+=== RING2_SWAP ===
+Test RING2_SWAP Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_SWAP Never 0 3
+Time RING2_SWAP 0.00
+Candidates RING2_SWAP 4
+Hash=867c5428baaceab0d5b540a49cb214d7
+=== RING2_CAS ===
+Test RING2_CAS Allowed
+States 3
+0:X2=0; 1:X2=1;
+0:X2=1; 1:X2=0;
+0:X2=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 12
+Condition exists (0:X2=0 /\ 1:X2=0)
+Observation RING2_CAS Never 0 12
+Time RING2_CAS 0.01
+Candidates RING2_CAS 16
+Hash=0d8f4a1c55f30fd8542c07cf0a28633c
+=== RING3_RELACQ ===
+Test RING3_RELACQ Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_RELACQ Never 0 7
+Time RING3_RELACQ 0.00
+Candidates RING3_RELACQ 8
+Hash=a859c80549b38795922353de36e5d1d3
+=== RING3_RELRCPC ===
+Test RING3_RELRCPC Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_RELRCPC Never 0 7
+Time RING3_RELRCPC 0.00
+Candidates RING3_RELRCPC 8
+Hash=0b951109e739f39ace63b423464cbee2
+=== RING3_RELEASE ===
+Test RING3_RELEASE Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_RELEASE Never 0 7
+Time RING3_RELEASE 0.00
+Candidates RING3_RELEASE 8
+Hash=2811b295e8707ab1a89376860cfc5718
+=== RING3_ACQUIRE ===
+Test RING3_ACQUIRE Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_ACQUIRE Never 0 7
+Time RING3_ACQUIRE 0.00
+Candidates RING3_ACQUIRE 8
+Hash=b5393b3503c7b6dc4ad927762b35e689
+=== RING3_PLAIN ===
+Test RING3_PLAIN Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_PLAIN Never 0 7
+Time RING3_PLAIN 0.00
+Candidates RING3_PLAIN 8
+Hash=7a7458627c92795a3ecba356af4aa5ce
+=== RING3_DMB ===
+Test RING3_DMB Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_DMB Never 0 7
+Time RING3_DMB 0.00
+Candidates RING3_DMB 8
+Hash=ac56fe7c600bf85ab2d8538a8c35c655
+=== RING3_ST ===
+Test RING3_ST Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_ST Never 0 7
+Time RING3_ST 0.00
+Candidates RING3_ST 8
+Hash=986937a88f93c1c9c3ca8b377d494314
+=== RING3_ADD ===
+Test RING3_ADD Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_ADD Never 0 7
+Time RING3_ADD 0.01
+Candidates RING3_ADD 8
+Hash=957b3367878440a38b5fd836ec7268ea
+=== RING3_SWAP ===
+Test RING3_SWAP Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_SWAP Never 0 7
+Time RING3_SWAP 0.01
+Candidates RING3_SWAP 8
+Hash=914a5bfaa7da9ac9609b9d85da91d536
+=== RING3_CAS ===
+Test RING3_CAS Allowed
+States 7
+0:X2=0; 1:X2=0; 2:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 56
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0)
+Observation RING3_CAS Never 0 56
+Time RING3_CAS 0.04
+Candidates RING3_CAS 64
+Hash=4a226aab9c0b1eded5709a7936b36d08
+=== RING4_RELACQ ===
+Test RING4_RELACQ Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_RELACQ Never 0 15
+Time RING4_RELACQ 0.01
+Candidates RING4_RELACQ 16
+Hash=b743ac1456cccf135b70aa3edac8ef30
+=== RING4_RELRCPC ===
+Test RING4_RELRCPC Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_RELRCPC Never 0 15
+Time RING4_RELRCPC 0.01
+Candidates RING4_RELRCPC 16
+Hash=ffbc5cc63ce20b9dc8cf24182914c1fd
+=== RING4_RELEASE ===
+Test RING4_RELEASE Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_RELEASE Never 0 15
+Time RING4_RELEASE 0.01
+Candidates RING4_RELEASE 16
+Hash=948bf0656921fa9a5572e3274f820e74
+=== RING4_ACQUIRE ===
+Test RING4_ACQUIRE Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_ACQUIRE Never 0 15
+Time RING4_ACQUIRE 0.01
+Candidates RING4_ACQUIRE 16
+Hash=fddc052ab26d4725593bfcddca12c455
+=== RING4_PLAIN ===
+Test RING4_PLAIN Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_PLAIN Never 0 15
+Time RING4_PLAIN 0.01
+Candidates RING4_PLAIN 16
+Hash=7a54954aeb1ca1fb0587f4009d0ac8fa
+=== RING4_DMB ===
+Test RING4_DMB Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_DMB Never 0 15
+Time RING4_DMB 0.01
+Candidates RING4_DMB 16
+Hash=4c4e7cb6fd24f0250500b030e1f12ea1
+=== RING4_ST ===
+Test RING4_ST Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_ST Never 0 15
+Time RING4_ST 0.01
+Candidates RING4_ST 16
+Hash=6d3ba2cdafa307ea1ee44274d8aa9f1b
+=== RING4_ADD ===
+Test RING4_ADD Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_ADD Never 0 15
+Time RING4_ADD 0.01
+Candidates RING4_ADD 16
+Hash=c72390b1187858f7f9ab54e2fbd021b4
+=== RING4_SWAP ===
+Test RING4_SWAP Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_SWAP Never 0 15
+Time RING4_SWAP 0.01
+Candidates RING4_SWAP 16
+Hash=4f46dc4bec33a5ef2f4c1836fd073954
+=== RING4_CAS ===
+Test RING4_CAS Allowed
+States 15
+0:X2=0; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=0; 1:X2=1; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=0; 2:X2=1; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=0; 3:X2=1;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=0;
+0:X2=1; 1:X2=1; 2:X2=1; 3:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 240
+Condition exists (0:X2=0 /\ 1:X2=0 /\ 2:X2=0 /\ 3:X2=0)
+Observation RING4_CAS Never 0 240
+Time RING4_CAS 0.20
+Candidates RING4_CAS 256
+Hash=5e920bdfa51b35550db840459cad835d
+=== FENCES_SY_SY ===
+Test FENCES_SY_SY Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_SY_SY Never 0 3
+Time FENCES_SY_SY 0.00
+Candidates FENCES_SY_SY 4
+Hash=b92c0b489e8efdb23e680c476d276d87
+=== FENCES_SY_LD ===
+Test FENCES_SY_LD Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_SY_LD Never 0 3
+Time FENCES_SY_LD 0.00
+Candidates FENCES_SY_LD 4
+Hash=47371761fa906e97a98a8dc45d300814
+=== FENCES_SY_ST ===
+Test FENCES_SY_ST Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_SY_ST Never 0 3
+Time FENCES_SY_ST 0.00
+Candidates FENCES_SY_ST 4
+Hash=71cbba3d6734c4512525352c7f755925
+=== FENCES_SY_NONE ===
+Test FENCES_SY_NONE Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_SY_NONE Never 0 3
+Time FENCES_SY_NONE 0.00
+Candidates FENCES_SY_NONE 4
+Hash=f695ca99836087784a08556c1d5da7a4
+=== FENCES_ST_SY ===
+Test FENCES_ST_SY Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_ST_SY Never 0 3
+Time FENCES_ST_SY 0.00
+Candidates FENCES_ST_SY 4
+Hash=b24ea461ff97818ab3fc943438849d90
+=== FENCES_ST_LD ===
+Test FENCES_ST_LD Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_ST_LD Never 0 3
+Time FENCES_ST_LD 0.00
+Candidates FENCES_ST_LD 4
+Hash=80bc37519df8cc7876a4f1d8e6fb0d02
+=== FENCES_ST_ST ===
+Test FENCES_ST_ST Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_ST_ST Never 0 3
+Time FENCES_ST_ST 0.00
+Candidates FENCES_ST_ST 4
+Hash=29ec15136c90cb262abb7a7d29f8909b
+=== FENCES_ST_NONE ===
+Test FENCES_ST_NONE Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_ST_NONE Never 0 3
+Time FENCES_ST_NONE 0.00
+Candidates FENCES_ST_NONE 4
+Hash=8f85495e86d2aa4849d92cf76916df57
+=== FENCES_LD_SY ===
+Test FENCES_LD_SY Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_LD_SY Never 0 3
+Time FENCES_LD_SY 0.00
+Candidates FENCES_LD_SY 4
+Hash=57d66723e5b62da406bdb603f67f5a20
+=== FENCES_LD_LD ===
+Test FENCES_LD_LD Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_LD_LD Never 0 3
+Time FENCES_LD_LD 0.00
+Candidates FENCES_LD_LD 4
+Hash=6c8ef0e6dbaea1bddb119e242037d9ed
+=== FENCES_LD_ST ===
+Test FENCES_LD_ST Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_LD_ST Never 0 3
+Time FENCES_LD_ST 0.00
+Candidates FENCES_LD_ST 4
+Hash=2533b1c6c9dcd93de77cf2ec8a51615b
+=== FENCES_LD_NONE ===
+Test FENCES_LD_NONE Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_LD_NONE Never 0 3
+Time FENCES_LD_NONE 0.00
+Candidates FENCES_LD_NONE 4
+Hash=16b3d1baa9819bcc951aa12581ab49e4
+=== FENCES_NONE_SY ===
+Test FENCES_NONE_SY Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_NONE_SY Never 0 3
+Time FENCES_NONE_SY 0.00
+Candidates FENCES_NONE_SY 4
+Hash=3062faf5d34032d9428adf1a39c3c590
+=== FENCES_NONE_LD ===
+Test FENCES_NONE_LD Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_NONE_LD Never 0 3
+Time FENCES_NONE_LD 0.00
+Candidates FENCES_NONE_LD 4
+Hash=6a0ff40f442d7c26ab10d2c2606b66f0
+=== FENCES_NONE_ST ===
+Test FENCES_NONE_ST Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_NONE_ST Never 0 3
+Time FENCES_NONE_ST 0.00
+Candidates FENCES_NONE_ST 4
+Hash=67e65d464e93a1d7cb0a934f49a347f8
+=== FENCES_NONE_NONE ===
+Test FENCES_NONE_NONE Allowed
+States 3
+1:X1=0; 1:X2=0;
+1:X1=0; 1:X2=1;
+1:X1=1; 1:X2=1;
+No
+Witnesses
+Positive: 0 Negative: 3
+Condition exists (1:X1=1 /\ 1:X2=0)
+Observation FENCES_NONE_NONE Never 0 3
+Time FENCES_NONE_NONE 0.00
+Candidates FENCES_NONE_NONE 4
+Hash=21d5337a8f9cae49ff250242a9e1414e
+=== RELAY3_RC ===
+Test RELAY3_RC Allowed
+States 7
+1:X2=0; 2:X2=0; 2:X3=0;
+1:X2=0; 2:X2=0; 2:X3=1;
+1:X2=0; 2:X2=1; 2:X3=0;
+1:X2=0; 2:X2=1; 2:X3=1;
+1:X2=1; 2:X2=0; 2:X3=0;
+1:X2=1; 2:X2=0; 2:X3=1;
+1:X2=1; 2:X2=1; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 2:X3=0)
+Observation RELAY3_RC Never 0 7
+Time RELAY3_RC 0.00
+Candidates RELAY3_RC 8
+Hash=b0f445b0708156920aaade76c4492e19
+=== RELAY3_Q ===
+Test RELAY3_Q Allowed
+States 7
+1:X2=0; 2:X2=0; 2:X3=0;
+1:X2=0; 2:X2=0; 2:X3=1;
+1:X2=0; 2:X2=1; 2:X3=0;
+1:X2=0; 2:X2=1; 2:X3=1;
+1:X2=1; 2:X2=0; 2:X3=0;
+1:X2=1; 2:X2=0; 2:X3=1;
+1:X2=1; 2:X2=1; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 2:X3=0)
+Observation RELAY3_Q Never 0 7
+Time RELAY3_Q 0.00
+Candidates RELAY3_Q 8
+Hash=76cda685e1c74d77b2db0b5dee6fd2c5
+=== RELAY3_START ===
+Test RELAY3_START Allowed
+States 7
+1:X2=0; 2:X2=0; 2:X3=0;
+1:X2=0; 2:X2=0; 2:X3=1;
+1:X2=0; 2:X2=1; 2:X3=0;
+1:X2=0; 2:X2=1; 2:X3=1;
+1:X2=1; 2:X2=0; 2:X3=0;
+1:X2=1; 2:X2=0; 2:X3=1;
+1:X2=1; 2:X2=1; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 2:X3=0)
+Observation RELAY3_START Never 0 7
+Time RELAY3_START 0.00
+Candidates RELAY3_START 8
+Hash=81608b82013e7a0ef1fced9fb1ca4d2d
+=== RELAY3_MID ===
+Test RELAY3_MID Allowed
+States 7
+1:X2=0; 2:X2=0; 2:X3=0;
+1:X2=0; 2:X2=0; 2:X3=1;
+1:X2=0; 2:X2=1; 2:X3=0;
+1:X2=0; 2:X2=1; 2:X3=1;
+1:X2=1; 2:X2=0; 2:X3=0;
+1:X2=1; 2:X2=0; 2:X3=1;
+1:X2=1; 2:X2=1; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 2:X3=0)
+Observation RELAY3_MID Never 0 7
+Time RELAY3_MID 0.00
+Candidates RELAY3_MID 8
+Hash=d2716f61962573aa55067d47e9a35f09
+=== RELAY3_END ===
+Test RELAY3_END Allowed
+States 7
+1:X2=0; 2:X2=0; 2:X3=0;
+1:X2=0; 2:X2=0; 2:X3=1;
+1:X2=0; 2:X2=1; 2:X3=0;
+1:X2=0; 2:X2=1; 2:X3=1;
+1:X2=1; 2:X2=0; 2:X3=0;
+1:X2=1; 2:X2=0; 2:X3=1;
+1:X2=1; 2:X2=1; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 2:X3=0)
+Observation RELAY3_END Never 0 7
+Time RELAY3_END 0.00
+Candidates RELAY3_END 8
+Hash=0f308781d886b0d108c7680a30a3759f
+=== RELAY4_RC ===
+Test RELAY4_RC Allowed
+States 15
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=1; 3:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 3:X2=1 /\ 3:X3=0)
+Observation RELAY4_RC Never 0 15
+Time RELAY4_RC 0.01
+Candidates RELAY4_RC 16
+Hash=42af867332e7dc9fbe34da99cfbad5b9
+=== RELAY4_Q ===
+Test RELAY4_Q Allowed
+States 15
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=1; 3:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 3:X2=1 /\ 3:X3=0)
+Observation RELAY4_Q Never 0 15
+Time RELAY4_Q 0.01
+Candidates RELAY4_Q 16
+Hash=293cfd9e519973f862632c575bc09105
+=== RELAY4_START ===
+Test RELAY4_START Allowed
+States 15
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=1; 3:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 3:X2=1 /\ 3:X3=0)
+Observation RELAY4_START Never 0 15
+Time RELAY4_START 0.01
+Candidates RELAY4_START 16
+Hash=c237bcb445376126362b60bf65e76ca1
+=== RELAY4_MID ===
+Test RELAY4_MID Allowed
+States 15
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=1; 3:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 3:X2=1 /\ 3:X3=0)
+Observation RELAY4_MID Never 0 15
+Time RELAY4_MID 0.01
+Candidates RELAY4_MID 16
+Hash=28fa82f6455222ae9e7f4d099832456d
+=== RELAY4_END ===
+Test RELAY4_END Allowed
+States 15
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=0;
+1:X2=0; 2:X2=1; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=0;
+1:X2=1; 2:X2=0; 3:X2=1; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=0;
+1:X2=1; 2:X2=1; 3:X2=0; 3:X3=1;
+1:X2=1; 2:X2=1; 3:X2=1; 3:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 15
+Condition exists (1:X2=1 /\ 2:X2=1 /\ 3:X2=1 /\ 3:X3=0)
+Observation RELAY4_END Never 0 15
+Time RELAY4_END 0.01
+Candidates RELAY4_END 16
+Hash=da2895482888486ae951cb0df680d431
+=== RMW_RELAY_LDADD_0 ===
+Test RMW_RELAY_LDADD_0 Allowed
+States 8
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=0;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 9
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=0)
+Observation RMW_RELAY_LDADD_0 Never 0 9
+Time RMW_RELAY_LDADD_0 0.01
+Candidates RMW_RELAY_LDADD_0 24
+Hash=2f09c8ccc26db276ee2791a6ddb83dba
+=== RMW_RELAY_LDADD_1 ===
+Test RMW_RELAY_LDADD_1 Allowed
+States 8
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=0;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+Ok
+Witnesses
+Positive: 1 Negative: 8
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=1)
+Observation RMW_RELAY_LDADD_1 Sometimes 1 8
+Time RMW_RELAY_LDADD_1 0.01
+Candidates RMW_RELAY_LDADD_1 24
+Hash=2f09c8ccc26db276ee2791a6ddb83dba
+=== RMW_RELAY_LDADDAL_0 ===
+Test RMW_RELAY_LDADDAL_0 Allowed
+States 8
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=0;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 9
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=0)
+Observation RMW_RELAY_LDADDAL_0 Never 0 9
+Time RMW_RELAY_LDADDAL_0 0.01
+Candidates RMW_RELAY_LDADDAL_0 24
+Hash=43c8b0bcc9b1242ef32eb2b984bb2ef2
+=== RMW_RELAY_LDADDAL_1 ===
+Test RMW_RELAY_LDADDAL_1 Allowed
+States 8
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=0;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+Ok
+Witnesses
+Positive: 1 Negative: 8
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=1)
+Observation RMW_RELAY_LDADDAL_1 Sometimes 1 8
+Time RMW_RELAY_LDADDAL_1 0.01
+Candidates RMW_RELAY_LDADDAL_1 24
+Hash=43c8b0bcc9b1242ef32eb2b984bb2ef2
+=== RMW_RELAY_SWP_0 ===
+Test RMW_RELAY_SWP_0 Allowed
+States 9
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=0; 2:X2=2; 2:X3=0;
+1:X0=0; 2:X2=2; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 9
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=0)
+Observation RMW_RELAY_SWP_0 Never 0 9
+Time RMW_RELAY_SWP_0 0.01
+Candidates RMW_RELAY_SWP_0 24
+Hash=d77651f3137ea5020620272937273f59
+=== RMW_RELAY_SWP_1 ===
+Test RMW_RELAY_SWP_1 Allowed
+States 9
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=0; 2:X2=2; 2:X3=0;
+1:X0=0; 2:X2=2; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+Ok
+Witnesses
+Positive: 1 Negative: 8
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=1)
+Observation RMW_RELAY_SWP_1 Sometimes 1 8
+Time RMW_RELAY_SWP_1 0.01
+Candidates RMW_RELAY_SWP_1 24
+Hash=d77651f3137ea5020620272937273f59
+=== RMW_RELAY_SWPAL_0 ===
+Test RMW_RELAY_SWPAL_0 Allowed
+States 9
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=0; 2:X2=2; 2:X3=0;
+1:X0=0; 2:X2=2; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 9
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=0)
+Observation RMW_RELAY_SWPAL_0 Never 0 9
+Time RMW_RELAY_SWPAL_0 0.01
+Candidates RMW_RELAY_SWPAL_0 24
+Hash=871e76224a05b35e81d6ee414298be59
+=== RMW_RELAY_SWPAL_1 ===
+Test RMW_RELAY_SWPAL_1 Allowed
+States 9
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=0; 2:X2=2; 2:X3=0;
+1:X0=0; 2:X2=2; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+Ok
+Witnesses
+Positive: 1 Negative: 8
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=1)
+Observation RMW_RELAY_SWPAL_1 Sometimes 1 8
+Time RMW_RELAY_SWPAL_1 0.01
+Candidates RMW_RELAY_SWPAL_1 24
+Hash=871e76224a05b35e81d6ee414298be59
+=== RMW_RELAY_CAS_0 ===
+Test RMW_RELAY_CAS_0 Allowed
+States 7
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 16
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=0)
+Observation RMW_RELAY_CAS_0 Never 0 16
+Time RMW_RELAY_CAS_0 0.01
+Candidates RMW_RELAY_CAS_0 40
+Hash=4e6a77c8abac5b4f6d3203bd7a2afd72
+=== RMW_RELAY_CAS_1 ===
+Test RMW_RELAY_CAS_1 Allowed
+States 7
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+Ok
+Witnesses
+Positive: 2 Negative: 14
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=1)
+Observation RMW_RELAY_CAS_1 Sometimes 2 14
+Time RMW_RELAY_CAS_1 0.01
+Candidates RMW_RELAY_CAS_1 40
+Hash=4e6a77c8abac5b4f6d3203bd7a2afd72
+=== RMW_RELAY_CASAL_0 ===
+Test RMW_RELAY_CASAL_0 Allowed
+States 7
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+No
+Witnesses
+Positive: 0 Negative: 16
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=0)
+Observation RMW_RELAY_CASAL_0 Never 0 16
+Time RMW_RELAY_CASAL_0 0.01
+Candidates RMW_RELAY_CASAL_0 40
+Hash=617ca5bddb3234df00a3d70d27078367
+=== RMW_RELAY_CASAL_1 ===
+Test RMW_RELAY_CASAL_1 Allowed
+States 7
+1:X0=0; 2:X2=0; 2:X3=0;
+1:X0=0; 2:X2=0; 2:X3=1;
+1:X0=0; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=0; 2:X3=0;
+1:X0=1; 2:X2=0; 2:X3=1;
+1:X0=1; 2:X2=1; 2:X3=1;
+1:X0=1; 2:X2=2; 2:X3=1;
+Ok
+Witnesses
+Positive: 2 Negative: 14
+Condition exists (1:X0=1 /\ 2:X2=2 /\ 2:X3=1)
+Observation RMW_RELAY_CASAL_1 Sometimes 2 14
+Time RMW_RELAY_CASAL_1 0.01
+Candidates RMW_RELAY_CASAL_1 40
+Hash=617ca5bddb3234df00a3d70d27078367
+=== REPEAT_LOST ===
+Test REPEAT_LOST Allowed
+States 3
+0:X0=1; 1:X0=0;
+0:X0=1; 1:X0=2;
+0:X0=4; 1:X0=1;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X0=1 /\ 1:X0=1)
+Observation REPEAT_LOST Never 0 7
+Time REPEAT_LOST 0.04
+Candidates REPEAT_LOST 864
+Hash=55d0ec85f6ce661a6b1e3d2abc7cb5ac
+=== REPEAT_OWN ===
+Test REPEAT_OWN Allowed
+States 2
+0:X0=1;
+0:X0=4;
+No
+Witnesses
+Positive: 0 Negative: 7
+Condition exists (0:X0=0)
+Observation REPEAT_OWN Never 0 7
+Time REPEAT_OWN 0.04
+Candidates REPEAT_OWN 864
+Hash=33b9ec833fff7ec185cbfb3e6f81b242
+=== REPEAT_FIVE ===
+Test REPEAT_FIVE Allowed
+States 4
+0:X0=1; 0:X2=2; 1:X0=0;
+0:X0=1; 0:X2=2; 1:X0=2;
+0:X0=1; 0:X2=4; 1:X0=2;
+0:X0=4; 0:X2=5; 1:X0=1;
+Ok
+Witnesses
+Positive: 2 Negative: 5
+Condition exists (0:X0=4 /\ 1:X0=1 /\ 0:X2=5)
+Observation REPEAT_FIVE Sometimes 2 5
+Time REPEAT_FIVE 0.04
+Candidates REPEAT_FIVE 864
+Hash=90b059cc7d2b31b60730ff4600a68384
+=== REPEAT_TWO ===
+Test REPEAT_TWO Allowed
+States 6
+0:X0=1; 1:X0=0; 1:X2=1;
+0:X0=1; 1:X0=0; 1:X2=2;
+0:X0=1; 1:X0=0; 1:X2=4;
+0:X0=1; 1:X0=2; 1:X2=4;
+0:X0=4; 1:X0=1; 1:X2=4;
+0:X0=4; 1:X0=1; 1:X2=5;
+Ok
+Witnesses
+Positive: 2 Negative: 5
+Condition exists (0:X0=1 /\ 1:X0=2 /\ 1:X2=4)
+Observation REPEAT_TWO Sometimes 2 5
+Time REPEAT_TWO 0.04
+Candidates REPEAT_TWO 864
+Hash=e136791abd54daa2afaeedefdfd97a42

@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Interleavings at the application protocol boundary. A worker can run
+-- while later threads are still being created, even during failure cleanup.
+-- Exit gets its own step after releasing the page.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+use ManyJoin as J
+from native.Nat use mod-eq_of_lt
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+pub data State (n : ℕ) : Type 0 where
+  boot : State n
+  busy : (s : J.Phase) (p : J.Pool) → J.Live n s p → State n
+  released : (rc : ℕ) (p : J.Pool) → J.Exit n rc p → State n
+  stopped : (rc : ℕ) (p : J.Pool) → J.Exit n rc p → State n
+
+pub data Move (n : ℕ) : State n → State n → Type 0 where
+  map : Move n boot (busy J.creating J.empty J.mapped)
+  no_map : Move n boot (stopped 1 J.empty J.no_page)
+  create : {p : J.Pool} (h : J.Live n J.creating p) (room : p.made < n)
+      → Move n (busy J.creating p h) (busy J.creating (J.more p) (J.created h room))
+  refuse : {p : J.Pool} (h : J.Live n J.creating p) (room : p.made < n)
+      → Move n (busy J.creating p h) (busy (J.draining 2) p (J.refused h room))
+  observe : {p : J.Pool} (h : J.Live n J.creating p) (full : p.made ≡ n)
+      (v : ℕ) (lo : 0 < v) (hi : v ≤ p.word)
+      → Move n (busy J.creating p h) (busy (J.draining 42) p (J.observed h full v lo hi))
+  add : {s : J.Phase} {p : J.Pool} (h : J.Live n s p) (go : p.word < p.made)
+      → Move n (busy s p h) (busy s (J.increment p) (J.added h go))
+  wake : {s : J.Phase} {p : J.Pool} (h : J.Live n s p) (go : p.woken < p.word)
+      → Move n (busy s p h) (busy s (J.signal p) (J.woke h go))
+  retire : {s : J.Phase} {p : J.Pool} (h : J.Live n s p) (go : p.retired < p.woken)
+      → Move n (busy s p h) (busy s (J.leave p) (J.returned h go))
+  join : {rc : ℕ} {p : J.Pool} (h : J.Live n (J.draining rc) p) (go : p.joined < p.retired)
+      → Move n (busy (J.draining rc) p h) (busy (J.draining rc) (J.collect p) (J.joined h go))
+  release : {rc : ℕ} {p : J.Pool} (h : J.Live n (J.draining rc) p) (done : p.joined ≡ p.made)
+      → Move n (busy (J.draining rc) p h) (released rc p (J.unmapped h done))
+  exit : {rc : ℕ} {p : J.Pool} (h : J.Exit n rc p)
+      → Move n (released rc p h) (stopped rc p h)
+
+pub data Step (n : ℕ) : State n → State n → Type 0 where
+  pause : (s : State n) → Step n s s
+  act : {s t : State n} → Move n s t → Step n s t
+
+abbrev pub Enabled : {n : ℕ} → State n → Type 0
+Enabled {n} s = (next : State n) × Move n s next
+
+abbrev pub Ended : {n : ℕ} → State n → Type 0
+Ended (stopped _ _ _) = Unit
+Ended _ = ⊥
+
+-- Initially reserve five units for each not-yet-created worker. A grant
+-- consumes one and creates four units of work. Refusal discards all
+-- unused reservations. Completion of every action strictly lowers rank.
+abbrev due : J.Pool → ℕ
+due p = (p.made - p.word) + (p.made - p.woken) + (p.made - p.retired) + (p.made - p.joined)
+
+abbrev reservations : ℕ → J.Phase → ℕ → ℕ
+reservations n J.creating c = 5 * (n - c) + 3
+reservations _ (J.draining _) _ = 2
+
+abbrev pub rank : {n : ℕ} → State n → ℕ
+rank {n} boot = 5 * n + 4
+rank {n} (busy s p _) = reservations n s p.made + due p
+rank (released _ _ _) = 1
+rank (stopped _ _ _) = 0
+
+mod _ (n : ℕ) (positive : 0 < n) (small : n < J.limit) where
+  pub enabled : (s : State n) → Ended s ⊎ Enabled s
+  enabled boot = inr (_, map)
+  enabled (released rc p e) = inr (_, exit e)
+  enabled (stopped _ _ _) = inl tt
+  enabled (busy J.creating p h) =
+      let a = J.invariant n small h in
+      let choices : (p.made < n) ⊎ (p.word < p.made) ⊎ ((p.made ≡ n) × (0 < p.word)) =
+          omega only (a.count, positive) in
+      inr (elim choices [
+        | inl room ↦ (_, create h room)
+        | inr (inl go) ↦ (_, add h go)
+        | inr (inr (all, ready)) ↦ (_, observe h all p.word ready omega)
+      ])
+  enabled (busy (J.draining rc) p h) =
+      let a = J.invariant n small h in
+      let choices : (p.word < p.made) ⊎ (p.woken < p.word) ⊎ (p.retired < p.woken)
+            ⊎ (p.joined < p.retired) ⊎ (p.joined ≡ p.made) =
+            omega only (a.joins, a.returns, a.signals, a.writes) in
+      inr (elim choices [
+        | inl go ↦ (_, add h go)
+        | inr (inl go) ↦ (_, wake h go)
+        | inr (inr (inl go)) ↦ (_, retire h go)
+        | inr (inr (inr (inl go))) ↦ (_, join h go)
+        | inr (inr (inr (inr done))) ↦ (_, release h done)
+      ])
+
+  pub decrease : {s t : State n} → Move n s t → rank t < rank s
+  decrease map = omega
+  decrease no_map = omega
+  decrease (create h room) =
+      let a = J.invariant n small h in
+      omega only (room, a.joins, a.returns, a.signals, a.writes)
+  decrease (refuse h room) = omega
+  decrease (observe h _ _ _ _) = omega
+  decrease (add {p} h go) =
+      let a = J.invariant n small h in
+      let exact : (J.increment p).word ≡ suc p.word = mod-eq_of_lt (omega only (go, a.count, small)) in
+      omega only (go, exact)
+  decrease (wake h go) = omega only (go, (J.invariant n small h).writes)
+  decrease (retire h go) =
+      let a = J.invariant n small h in
+      omega only (go, a.signals, a.writes)
+  decrease (join h go) =
+      let a = J.invariant n small h in
+      omega only (go, a.returns, a.signals, a.writes)
+  decrease (release _ _) = omega
+  decrease (exit _) = omega

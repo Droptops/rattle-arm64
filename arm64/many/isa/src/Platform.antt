@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Linux model at externally relevant A64 instruction boundaries.
+-- The first unsuccessful clone index specifies all possible prefixes
+-- of the synchronous resource policy. No further clones follow a refusal.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+use ManyArm.Machine as M
+use ManyArm.Schedule as S
+use ManyArm.Dispatch as D
+use ManyArm.Invariant as I
+use ManyBlocks as A
+use A64Threads.Platform as Host
+use HeapArm.Platform as H
+use RattleArmProof.Backend as B
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+from RattleArmProof.Fair use blank
+from RattleArmLinuxProof.Model use target
+use RattleBehavior.Behavior as R
+from RattleLinuxDescriptors.Table use Descriptors
+use RattleManyFair.Observation as O
+from native.Bool use ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub record Policy : Type 0 where
+  pub mapping : H.Allocator
+  pub capacity : ℕ
+
+abbrev pub count : List ℕ → ℕ
+count ws = get_or ws 46 0
+
+abbrev pub choose : ℕ → Bool → ℕ → O.Outcome
+choose _ false _ = O.refused
+choose n true i = cond (ltb i n) (O.denied i) O.success
+
+abbrev pub answer : ℕ → Policy → List ℕ → ELF.Launch → O.Outcome
+answer n a image l = choose n (H.granted (a.mapping image l)) a.capacity
+
+pub legal : (n : ℕ) (m : Bool) (i : ℕ) → O.admissible n (choose n m i)
+legal _ false _ = tt
+legal n true i = I.split i n (λ b. O.admissible n (cond b (O.denied i) O.success))
+    (λ early. early) (λ _. tt)
+
+pub record Task : Type 0 where
+  pub file : List ℕ
+  pub words : List ℕ
+  pub launch : ELF.Launch
+  pub fds : Descriptors
+  pub cpu : M.State
+  pub snapshot : R.Snapshot
+
+abbrev pub begin : Host.Host → List ℕ → List ℕ → ELF.Launch → Task
+begin h file words l = record {
+  file = file; words = words; launch = l; fds = h.loader.inherited;
+  cpu = M.initial; snapshot = blank R.running;
+}
+
+abbrev pub start : Host.Host → R.HangingCalls → List ℕ → ELF.Launch → Task → Type 0
+start h _ file l t = (ws : List ℕ) × (ELF.start file l ≡ some ws) × (t ≡ begin h file ws l)
+
+abbrev pub tick : Task → O.Outcome → S.Run → ℕ → Task
+tick first o run time =
+    let s = S.state (count first.words) o run time in
+    record first { cpu = s; snapshot = M.observe o s }
+
+abbrev pub reachable : Task → O.Outcome → Task → Type 0
+reachable first o now = (run : S.Run) × (time : ℕ) × (now ≡ tick first o run time)
+
+abbrev pub Room : List ℕ → ELF.Launch → O.Outcome → Type 0
+Room _ _ O.refused = Unit
+Room f l _ = (p : ℕ) × H.Fresh f l p
+
+pub room : (n : ℕ) (a : Policy) (f : List ℕ) (l : ELF.Launch) → Room f l (answer n a f l)
+room n a f l = cases (H.granted (a.mapping f l)) (H.fresh (a.mapping f l))
+  where
+    cases : (b : Bool) → (b ≡ true → (p : ℕ) × H.Fresh f l p)
+        → Room f l (choose n b a.capacity)
+    cases false _ = tt
+    cases true has = I.split a.capacity n
+        (λ b. Room f l (cond b (O.denied a.capacity) O.success))
+        (λ _. has refl) (λ _. has refl)
+
+-- Bounds required by the decoder for W7, LDAR and LDADDAL.
+abbrev pub bounds : ℕ → M.Pool → Type 0
+bounds n p = (p.made ≤ n) × (p.seen ≤ n) × (p.word < 4294967296)
+    × (p.word < p.made → p.word < n)
+
+abbrev pub subset : Task → Type 0
+subset t = (t.words ≡ A.code (count t.words)) × bounds (count t.words) t.cpu.pool
+
+abbrev pub rights : O.Outcome → Task → Type 0
+rights o t =
+    ELF.Loaded t.file t.words × ELF.Environment t.file t.launch × Room t.file t.launch o
+      × (0 < t.cpu.pool.made → I.mapped o)
+
+abbrev pub waited : O.Outcome → M.State → Type 0
+waited o s = (s.pool.made ≤ s.calls) × I.Ordered s.pool × I.sleeping s.pc s.pool.wakes
+    × (0 < s.pool.made → I.mapped o)
+    × (s.pc ≡ M.entry → (s.pool.made ≡ 0) × (s.pool.word ≡ 0))
+
+abbrev pub execution : Task → O.Outcome → B.Execution Task
+execution first o =
+  let n = count first.words in
+  record {
+    Defined = A.Checked n × (first.words ≡ A.code n)
+      × ((run : S.Run) (t : ℕ) → I.Good n o (S.state n o run t))
+      × ((run : S.Run) (t : ℕ) (a : M.Action)
+          → D.Backed first.words n o (S.state n o run t) a (M.step n o (S.state n o run t) a));
+    Reachable = reachable first o;
+    KeepsToSubset = λ _ t. subset t;
+    HasRights = rights o;
+    WaitsForReturn = (r : S.Run) (t : ℕ) → waited o (S.state n o r t);
+    Run = S.Run;
+    state = tick first o;
+    Fair = S.Fair n o;
+    NeverKilled = S.Alive n o;
+  }
+
+abbrev pub machine : Host.Host → R.HangingCalls → Task → Policy → B.Execution Task
+machine _ _ first a = execution first (answer (count first.words) a first.file first.launch)
+
+abbrev pub platform : B.Platform
+platform = record {
+  target = target;
+  File = List ℕ;
+  Host = Host.Host;
+  Launch = ELF.Launch;
+  Process = Task;
+  Allocator = Policy;
+  Valid = λ file l. ELF.valid file l ≡ true;
+  Loadable = λ file l. (words : List ℕ) × (ELF.start file l ≡ some words);
+  HasNoWritableCode = L.read_only;
+  launched = λ _ _ src. src;
+  IsHost = Host.available;
+  IsStart = start;
+  inherited = λ first. first.fds;
+  snapshot = λ t. t.snapshot;
+  machine = machine;
+}

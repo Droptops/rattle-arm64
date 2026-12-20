@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A pure emitter for exactly the closed programs Mir.program_at k. Neither
+-- assembler nor linker is in its definition. See native/{flag,store,swap,cas}.s.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌≤◌
+use A64Threads.Certificate as C
+use A64Threads.Ready as R
+use A64Threads.Schedule as S
+use RattleThreadFair.Observation as O
+use RattleArmProof.Image as I
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, ◌≡◌
+
+pub data Op : Type 0 where
+  fetch_add store swap compare_exchange : Op
+
+abbrev atomic : Op → ℕ
+atomic fetch_add = 0xb8e100c0
+atomic store = 0x889ffcc1
+atomic swap = 0xb8e180c0
+atomic compare_exchange = 0x88e0fcc1
+
+abbrev pub words : Op → ℕ → List ℕ
+words op k = [
+    0xd2800000, 0xd2820001, 0xd2800062, 0xd2800443, 0x92800004, 0xd2800005,
+    0xd2801bc8, 0xd4000001, 0xb7f80260, 0xaa0003e6, 0x5281e000, 0x72a000a0,
+    0xd2800001, 0xd2800002, 0xd2800003, 0xd2800004, 0xd2801b88, 0xd4000001,
+    0xb7f80160, 0xd2800c48, 0xb4000180, 0x88dffcc0, 0x35000100, 0xaa0603e0,
+    0xd2801001, 0xd4000001, 0x17fffffb, 0x52800020, 0x14000002, 0x52800040,
+    0xd2800bc8, 0xd4000001,
+    0x52800001 + 32 * k, atomic op,
+    0xaa0603e0, 0xd2801021, 0xd2800022, 0xd4000001, 0xd2800000, 0xd2800ba8,
+    0xd4000001
+  ]
+
+abbrev pub emit : Op → ℕ → List ℕ
+emit op k = I.elf (words op k)
+
+pub record Certified (op : Op) (k : ℕ) : Type 0 where
+  pub ready : R.Ready (emit op k) (words op k) k
+  pub every : (result : O.Outcome) (r : S.Run) → S.Fair (words op k) result r → S.Alive r
+      → O.ShapeFor k (C.behavior (words op k) result r) result
+
+pub certify : (op : Op) (k : ℕ) → R.Ready (emit op k) (words op k) k
+    → C.Invariant (words op k) k → Certified op k
+certify op k r g = record { ready = r; every = C.shape (words op k) k g }
+
+-- Every covered byte must have all four proofs. There is no fallback entry.
+abbrev pub Variants : ℕ → Type 0
+Variants k = (op : Op) → Certified op k
+
+pub variants : (k : ℕ) → Certified fetch_add k
+    → Certified store k → Certified swap k → Certified compare_exchange k → Variants k
+variants _ a _ _ _ fetch_add = a
+variants _ _ b _ _ store = b
+variants _ _ _ c _ swap = c
+variants _ _ _ _ d compare_exchange = d
+
+abbrev pub All : ℕ → Type 0
+All zero = Unit
+All (suc n) = Variants (suc n) × All n
+
+decide : (n k : ℕ) → k ≤ suc n → (k ≤ n) ⊎ (suc n ≡ k)
+decide n k h = omega only h
+
+pub pick : (n : ℕ) → All n → (k : ℕ) → 1 ≤ k → k ≤ n → Variants k
+pick zero _ k lo hi = absurd (omega only (lo, hi))
+pick (suc n) table k lo hi = elim (decide n k hi) [
+  | inl lower ↦ pick n table.1 k lo lower
+  | inr same ↦ subst Variants same table.0
+]

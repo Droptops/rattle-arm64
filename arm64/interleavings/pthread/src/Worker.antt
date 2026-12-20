@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Launch from the fork with the parent's private cells havoced afresh
+-- at every instruction, even before the creator has returned.
+use GlibcJoin.Machine as M
+use GlibcJoin.Create as C
+from GlibcJoin.Join use pd, tid, dest
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+use PthreadRace.Environment as E
+from std.Path use refl, ◌≡◌
+from std.Bool use true
+
+abbrev pub Noise : Type 0
+Noise = ℕ → E.Noise
+
+abbrev pub arg : ℕ
+arg = dest - 32
+
+mod _ (noise : Noise) where
+  abbrev run : ℕ → M.CPU → M.CPU
+  run phase = E.run E.parent (noise phase) 200
+
+  abbrev call : ℕ → M.CPU → ℕ → M.CPU
+  call phase c value = run phase (M.resume c (c.reg 30) value)
+
+  abbrev os : ℕ → M.CPU → M.CPU
+  os phase c = run phase (M.resume c c.pc 0)
+
+  abbrev format : M.CPU
+  format = run 0 (E.start (C.child arg))
+  abbrev query : M.CPU
+  query = call 1 format 0
+  abbrev rseq : M.CPU
+  rseq = call 2 (M.store query (query.reg 1) 0) 0
+  abbrev robust : M.CPU
+  robust = os 3 rseq
+  abbrev signals : M.CPU
+  signals = os 4 robust
+  abbrev pub worker : M.CPU
+  worker = os 5 signals
+
+  pub start : (format.pc ≡ 0x55660) × (query.pc ≡ 0x27c80) × (rseq.pc ≡ 0x857e4)
+      × (robust.pc ≡ 0x85558) × (signals.pc ≡ 0x855b4)
+      × (worker.status ≡ M.boundary) × (worker.pc ≡ C.callback)
+      × (worker.reg 0 ≡ arg) × (worker.reg 30 ≡ 0x857bc)
+  start = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+  mod _ (value answer : ℕ) where
+    abbrev publish : M.CPU
+    publish = call 6 (M.store worker (dest - 8) value) answer
+    abbrev block : M.CPU
+    block = call 7 publish 0
+    abbrev discard : M.CPU
+    discard = os 8 block
+    abbrev pub exit : M.CPU
+    exit = os 9 discard
+
+    pub retired : (publish.pc ≡ 0x99610) × (block.pc ≡ 0x8564c) × (discard.pc ≡ 0xe6fcc)
+        × (exit.status ≡ M.syscall) × (exit.pc ≡ 0x85720)
+        × (exit.reg 8 ≡ 93) × (exit.reg 0 ≡ 0)
+        × (exit.ram tid ≡ 12345) × (exit.ram (pd + 264) ≡ 16)
+        × (exit.ram (pd + 1064) ≡ answer) × (exit.ram (dest - 8) ≡ value)
+    retired = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+    pub private_writes : E.only E.child exit.journal ≡ true
+    private_writes = refl

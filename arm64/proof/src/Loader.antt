@@ -1,0 +1,235 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A loader for a single static Linux/AArch64 ELF64 layout. See ELF gABI
+-- sections 2 and 7 and AAELF64. No dependency on the encoder in Image.
+-- The host supplies private stack pages and preserves mappings, as assumed
+-- in Machine. This checks the image and launch geometry, not execve itself.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, and-eq-true_iff, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Fixed-offset fields of the ELF and program headers only. The length check
+-- below guarantees all 176 header bytes exist. Check every input as a byte
+-- before trusting the sums, including the upper bytes of each field.
+abbrev byte : List ℕ → ℕ → ℕ
+byte image i = get_or image i 256
+
+abbrev pub u16 : List ℕ → ℕ → ℕ
+u16 image i = byte image i + 256 * byte image (i + 1)
+
+abbrev pub u32 : List ℕ → ℕ → ℕ
+u32 image i = u16 image i + 65536 * u16 image (i + 2)
+
+abbrev pub u64 : List ℕ → ℕ → ℕ
+u64 image i = u32 image i + 0x100000000 * u32 image (i + 4)
+
+abbrev octets : List ℕ → Bool
+octets [] = true
+octets (b ∷ rest) = ltb b 256 && octets rest
+
+abbrev shape : List ℕ → Bool
+shape image =
+    let n = length image in
+    ltb 176 n && ltb n 0x100000000 && eqb (n % 4) 0 && octets image
+
+-- ELFCLASS64, ELFDATA2LSB, EV_CURRENT, System V ABI and zero padding.
+-- ET_EXEC, EM_AARCH64, no section table or flags. Two 56-byte program
+-- headers at offsets 64 and 120. The count and their kinds exclude PT_INTERP.
+abbrev elf64 : List ℕ → Bool
+elf64 i =
+    eqb (u32 i 0) 0x464c457f && eqb (byte i 4) 2 && eqb (byte i 5) 1
+    && eqb (byte i 6) 1 && eqb (byte i 7) 0 && eqb (u64 i 8) 0
+    && eqb (u16 i 16) 2 && eqb (u16 i 18) 183 && eqb (u32 i 20) 1
+    && eqb (u64 i 32) 64 && eqb (u64 i 40) 0 && eqb (u32 i 48) 0
+    && eqb (u16 i 52) 64 && eqb (u16 i 54) 56 && eqb (u16 i 58) 0
+    && eqb (u16 i 60) 0 && eqb (u16 i 62) 0
+
+abbrev pub static_image : List ℕ → Bool
+static_image i =
+    eqb (u16 i 56) 2 && eqb (u32 i 64) 1 && eqb (u32 i 120) 0x6474e551
+
+-- PT_LOAD starts at file offset 0 and maps the entire image at a fixed
+-- address. No BSS, no other mapped segment, no request for extra stack.
+abbrev pub base : ℕ
+base = 0x400000
+
+abbrev extent : List ℕ → Bool
+extent i =
+    eqb (u64 i 72) 0 && eqb (u64 i 80) base && eqb (u64 i 88) base
+    && eqb (u64 i 96) (length i) && eqb (u64 i 104) (length i) && eqb (u64 i 112) 65536
+    && eqb (u64 i 128) 0 && eqb (u64 i 136) 0 && eqb (u64 i 144) 0
+    && eqb (u64 i 152) 0 && eqb (u64 i 160) 0 && eqb (u64 i 168) 16
+
+-- PF_R | PF_X for PT_LOAD, PF_R | PF_W for PT_GNU_STACK.
+abbrev pub permissions : List ℕ → Bool
+permissions i = eqb (u32 i 68) 5 && eqb (u32 i 124) 6
+
+abbrev pub entry : List ℕ → ℕ
+entry i = u64 i 24
+
+abbrev pub checked : List ℕ → Bool
+checked i = shape i && elf64 i && extent i && static_image i
+    && permissions i && eqb (entry i) (base + 176)
+
+-- Translate e_entry through p_vaddr and p_offset. Consecutive words go
+-- right up to EOF, which coincides with the end of the loadable segment.
+abbrev pub code_offset : List ℕ → ℕ
+code_offset i = u64 i 72 + (entry i - u64 i 80)
+
+abbrev pub decode : List ℕ → List ℕ
+decode (a ∷ b ∷ c ∷ d ∷ rest) =
+    (a + 256 * b + 65536 * c + 16777216 * d) ∷ decode rest
+decode _ = []
+
+abbrev pub instructions : List ℕ → List ℕ
+instructions i = decode (drop (code_offset i) i)
+
+abbrev pub load : List ℕ → Option (List ℕ)
+load i = cond (checked i && eqb (length i) (176 + 4 * length (instructions i)))
+    (some (instructions i)) none
+
+-- [stack_lo, stack_hi) is the private, writable stack mapping. Its pages
+-- may be above or below the image. SP points into it, with at least 64 KiB
+-- available below SP. The image owns the tail of its last mapped page too.
+pub record Launch : Type 0 where
+  pub page_size : ℕ
+  pub stack_lo : ℕ
+  pub stack_hi : ℕ
+  pub sp : ℕ
+
+abbrev pub mapped_end : List ℕ → ℕ
+mapped_end image = base + ((length image + 4095) / 4096) * 4096
+
+abbrev pub example : Launch
+example = record {
+  page_size = 4096;
+  stack_lo = 0x7ffffffee000;
+  stack_hi = 0x7ffffffff000;
+  sp = 0x7fffffffeff0;
+}
+
+abbrev pages : Launch → Bool
+pages l = eqb l.page_size 4096 && eqb (l.stack_lo % 4096) 0
+    && eqb (l.stack_hi % 4096) 0 && leb l.stack_hi 0x1000000000000
+
+abbrev space : Launch → Bool
+space l = eqb (l.sp % 16) 0 && leb (l.stack_lo + 65536) l.sp && ltb l.sp l.stack_hi
+
+abbrev separate : List ℕ → Launch → Bool
+separate i l = leb l.stack_hi base || leb (mapped_end i) l.stack_lo
+
+abbrev pub valid : List ℕ → Launch → Bool
+valid i l = pages l && space l && separate i l
+
+abbrev pub start : List ℕ → Launch → Option (List ℕ)
+start image l = cond (valid image l) (load image) none
+
+pub record Environment (image : List ℕ) (l : Launch) : Type 0 where
+  pub page_size : l.page_size ≡ 4096
+  pub lower_page : l.stack_lo % 4096 ≡ 0
+  pub upper_page : l.stack_hi % 4096 ≡ 0
+  pub addressable : l.stack_hi ≤ 0x1000000000000
+  pub aligned : l.sp % 16 ≡ 0
+  pub enough : l.stack_lo + 65536 ≤ l.sp
+  pub inside : l.sp < l.stack_hi
+  pub apart : (l.stack_hi ≤ base) ⊎ (mapped_end image ≤ l.stack_lo)
+  pub disjoint : (a : ℕ) → l.stack_lo ≤ a → a < l.stack_hi
+      → base ≤ a → a < mapped_end image → ⊥
+
+either : (p q : Bool) → p || q ≡ true → (p ≡ true) ⊎ (q ≡ true)
+either true q _ = inl refl
+either false q h = inr h
+
+mod _ (i : List ℕ) (l : Launch) where
+  apart : separate i l ≡ true → (l.stack_hi ≤ base) ⊎ (mapped_end i ≤ l.stack_lo)
+  apart h = elim (either (leb l.stack_hi base) (leb (mapped_end i) l.stack_lo) h) [
+      | inl before ↦ inl ((leb-eq-true_iff l.stack_hi base).0 before)
+      | inr after ↦ inr ((leb-eq-true_iff (mapped_end i) l.stack_lo).0 after)
+    ]
+
+  no_alias : (l.stack_hi ≤ base) ⊎ (mapped_end i ≤ l.stack_lo)
+      → (a : ℕ) → l.stack_lo ≤ a → a < l.stack_hi → base ≤ a → a < mapped_end i → ⊥
+  no_alias (inl below) a _ small lower _ = omega
+  no_alias (inr above) a upper _ _ large = omega
+
+  pub environment : valid i l ≡ true → Environment i l
+  environment ok =
+      let (both, away) = (and-eq-true_iff (pages l && space l) (separate i l)).0 ok in
+      let (p, s) = (and-eq-true_iff (pages l) (space l)).0 both in
+      record {
+        page_size = grind_qf p;
+        lower_page = grind_qf p;
+        upper_page = grind_qf p;
+        addressable = grind_qf p;
+        aligned = grind_qf s;
+        enough = grind_qf s;
+        inside = grind_qf s;
+        apart = apart away;
+        disjoint = no_alias (apart away);
+      }
+
+-- Every input leading to a successful start passes both filters. In
+-- particular the projected instruction list is fixed before the first tick.
+accepted : (b : Bool) (x y : List ℕ)
+    → cond b (some x) none ≡ some y → (b ≡ true) × (x ≡ y)
+accepted false _ y h = absurd (none-ne-some y h)
+accepted true x y h = (refl, some-injective x y h)
+
+pub record Loaded (image words : List ℕ) : Type 0 where
+  pub parsed : load image ≡ some words
+  pub decoded : instructions image ≡ words
+  pub exact : length image ≡ 176 + 4 * length words
+  pub entry_point : entry image ≡ base + 176
+  pub offset : code_offset image ≡ 176
+  pub no_interpreter : static_image image ≡ true
+  pub no_writable_code : u32 image 68 ≡ 5
+  pub stack_permissions : u32 image 124 ≡ 6
+  pub loads : (l : Launch) → valid image l ≡ true → start image l ≡ some words
+  pub possible : (l : Launch) × (valid image l ≡ true) × (start image l ≡ some words)
+  pub only : (l : Launch) (xs : List ℕ) → start image l ≡ some xs
+      → (valid image l ≡ true) × (xs ≡ words)
+
+mod _ (i words : List ℕ) where
+  offset_ok : extent i ≡ true → entry i ≡ base + 176 → code_offset i ≡ 176
+  offset_ok h pc =
+      let start_at : u64 i 72 ≡ 0 = grind_qf h in
+      let virtual : u64 i 80 ≡ base = grind_qf h in
+      λ j. start_at j + (pc j - virtual j)
+
+  mod _ (parsed : load i ≡ some words) where
+    good : (l : Launch) → valid i l ≡ true → start i l ≡ some words
+    good l ok = ap (λ b. cond b (load i) none) ok ∙ parsed
+
+    only : (l : Launch) (xs : List ℕ) → start i l ≡ some xs
+        → (valid i l ≡ true) × (xs ≡ words)
+    only l xs h =
+        let success = ap (λ result. cond (valid i l) result none) (sym parsed) ∙ h in
+        let (ok, same) = accepted (valid i l) words xs success in
+        (ok, sym same)
+
+    pub accept : valid i example ≡ true → Loaded i words
+    accept ready =
+        let n = 176 + 4 * length (instructions i) in
+        let (checks, code) = accepted (checked i && eqb (length i) n)
+            (instructions i) words parsed in
+        let (header, exact) = (and-eq-true_iff (checked i) (eqb (length i) n)).0 checks in
+        let entered : entry i ≡ base + 176 = grind_qf header in
+        record {
+          parsed = parsed;
+          decoded = code;
+          exact = (eqb-eq-true_iff (length i) n).0 exact
+              ∙ ap (λ ws. 176 + 4 * length ws) code;
+          entry_point = entered;
+          offset = offset_ok (grind_qf header) entered;
+          no_interpreter = grind_qf header;
+          no_writable_code = grind_qf header;
+          stack_permissions = grind_qf header;
+          loads = good;
+          possible = (example, ready, good example ready);
+          only = only;
+        }

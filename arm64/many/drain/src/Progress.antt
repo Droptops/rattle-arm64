@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The progress assumption only excludes stuttering forever at a state
+-- which has work. It imposes no bound or priority on individual workers.
+use ManyJoin as J
+use ManyDrain.Machine as M
+from ManyDrain.Machine use State, Step, Move, Ended, Enabled, boot, stopped, act, pause,
+    enabled, decrease, rank
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from native.Nat use le_dest, add-suc, add-zero
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Run (n : ℕ) : Type 0 where
+  pub state : ℕ → State n
+  pub starts : state 0 ≡ boot
+  pub step : (t : ℕ) → Step n (state t) (state (suc t))
+
+abbrev pub Fair : {n : ℕ} → Run n → Type 0
+Fair {n} r = (t : ℕ) → (u : ℕ) × t ≤ u
+    × (Enabled (r.state u) → Move n (r.state u) (r.state (suc u)))
+
+mod _ (n : ℕ) (positive : 0 < n) (small : n < J.limit) where
+  one : {s t : State n} → Step n s t → rank t ≤ rank s
+  one (pause _) = omega
+  one (act action) = omega only (decrease n positive small action)
+
+  mod _ (r : Run n) where
+    many : (i k : ℕ) → rank (r.state (i + k)) ≤ rank (r.state i)
+    many i zero = subst (λ t. rank (r.state t) ≤ rank (r.state i)) (sym (add-zero i)) omega
+    many i (suc k) = subst (λ t. rank (r.state t) ≤ rank (r.state i)) (sym (add-suc i k))
+        (omega only (many i k, one (r.step (i + k))))
+
+    pub decreasing : (i j : ℕ) → i ≤ j → rank (r.state j) ≤ rank (r.state i)
+    decreasing i j le =
+        let (gap, same) = le_dest le in
+        subst (λ t. rank (r.state t) ≤ rank (r.state i)) same (many i gap)
+
+    mod _ (fair : Fair r) where
+      abbrev Complete : Type 0
+      Complete = (t : ℕ) × Ended (r.state t)
+
+      seek : (fuel t : ℕ) → rank (r.state t) ≤ fuel → Complete
+      seek zero t bound =
+          let (u, late, event) = fair t in
+          elim (enabled n positive small (r.state u)) [
+            | inl done ↦ (u, done)
+            | inr work ↦ absurd (omega only (bound, decreasing t u late,
+                  decrease n positive small (event work)))
+          ]
+      seek (suc k) t bound =
+          let (u, late, event) = fair t in
+          elim (enabled n positive small (r.state u)) [
+            | inl done ↦ (u, done)
+            | inr work ↦ seek k (suc u) (omega only (bound, decreasing t u late,
+                  decrease n positive small (event work)))
+          ]
+
+      pub terminates : (t : ℕ) × Ended (r.state t)
+      terminates = seek (rank (r.state 0)) 0 omega
+
+mod _ {n : ℕ} where
+  pub record Terminal (s : State n) : Type 0 where
+    pub status : ℕ
+    pub pool : J.Pool
+    pub history : J.Exit n status pool
+    pub exact : s ≡ stopped status pool history
+
+  pub ending : (s : State n) → Ended s → Terminal s
+  ending (stopped rc p exit) _ = record { status = rc; pool = p; history = exit; exact = refl }
+  ending _ impossible = absurd impossible
+
+  still : {s t : State n} → Step n s t → Ended s → t ≡ s
+  still (pause _) _ = refl
+  still (act (M.map)) complete = absurd complete
+  still (act (M.no_map)) complete = absurd complete
+  still (act (M.create _ _)) complete = absurd complete
+  still (act (M.refuse _ _)) complete = absurd complete
+  still (act (M.observe _ _ _ _ _)) complete = absurd complete
+  still (act (M.add _ _)) complete = absurd complete
+  still (act (M.wake _ _)) complete = absurd complete
+  still (act (M.retire _ _)) complete = absurd complete
+  still (act (M.join _ _)) complete = absurd complete
+  still (act (M.release _ _)) complete = absurd complete
+  still (act (M.exit _)) complete = absurd complete
+
+  mod _ (r : Run n) (t : ℕ) (end : Ended (r.state t)) where
+    fixed : (dist : ℕ) → r.state (t + dist) ≡ r.state t
+    fixed zero = ap r.state (add-zero t)
+    fixed (suc dist) =
+        let earlier = fixed dist in
+        ap r.state (add-suc t dist)
+          ∙ still (r.step (t + dist)) (subst Ended (sym earlier) end)
+          ∙ earlier
+
+    pub stable : (u : ℕ) → t ≤ u → r.state u ≡ r.state t
+    stable u le =
+        let (dist, same) = le_dest le in
+        subst (λ i. r.state i ≡ r.state t) same (fixed dist)

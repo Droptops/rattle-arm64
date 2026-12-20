@@ -1,0 +1,112 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleStatementsTests.System.Exits and RattleGuaranteesTests.Endings.
+from RattleArmLinuxProof.Model use Valid, intro, program
+from RattleArmLinuxProof.Link use uses, Verified, checked, spec
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from RattleAssertions.Assertion {0} use Resources
+from RattleContracts.Steps {0, 0} use implementing
+from RattleDenotation.Operations use system_call
+from RattleDenotation.Platform use Event, Exchange, requested, replied
+from RattleDescriptions.Linking.Main use main_function
+from RattleDescriptions.Program use unconfined
+from RattleGuarantees.Calls use calls_of
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use
+    Function, Intrinsic, Ty, constant, copy, intrinsic, isize, map_pages, raw_pointer,
+    return, skip, u8, u32, unit, unmap_pages, ◌⨾◌ as ◌⨟◌
+from RattleLanguage.Value use Value
+from RattleLinux.Proofs use call_table
+from RattleMachine.Machine use MayEnd, returned, stopped
+from RattleMachineTests.Build use fn, word, ◌≔◌
+from RattleMachineTests.Run use by_running
+from RattleMachineTests.Script use no_scripts
+from RattleOwnership.Setting {0} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Obtaining use learn
+from RattleSep.Operations.SystemCalls {0} use exit_rule, exits_freely, with_no_spec
+from RattleSep.Script {0} use refute
+from RattleSep.Statements.Effects {0} use by_intrinsic, performing
+from RattleSep.Statements.Known use nothing_known
+from RattleSpecs.Contract {0} use the_logic
+from RattleSpecs.Proofs.SepAssertion {0} use itself, second, ◌⨾◌
+from RattleSpecs.Proofs.SepScript {0} use ◌>>=◌
+from RattleStatements.Goal {0} use Goal
+from RattleStatements.Proofs.Calls {0} use goal_contract
+from RattleStatements.Proofs.HostFacts {0} use host_calls
+from RattleTypes.Observing use observed_possible
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+-- A syscall which cannot return to its caller. An unconfined main
+-- permits exit_group. Its total claim is distinct from a return-value claim.
+abbrev quits : Function
+quits = fn [] (Ty.int u8) [ isize ] λ code.
+    code ≔ intrinsic (Intrinsic.system_call "exit_group") [ constant (Ty.int u8) 1 ] ⨟ skip
+
+quits_proof : ⦃R : Resources⦄ ⦃S : Setting⦄
+    → Goal uses quits (main_function (spec 2 unconfined) 0) none
+quits_proof _ B g facts _ roams =
+    implementing quits [] (goal_contract (main_function (spec 2 unconfined) 0) none B g)
+      nothing_known refl refl λ _ _ _ _ _. do
+        known ← learn [ "pre" ] (second _ ⨾ observed_possible _)
+        let instance may_exit = known.1.2 (system_call "exit_group" [ Value.int u8 (pos 1) ]) tt
+        _ ← performing [] "gone" refl (by_intrinsic ⦃has = host_calls facts.1.0.lower⦄ refl) (
+            exit_rule facts.1.1.0.lower 1 with_no_spec (roams.calls _ refl) itself
+              (exits_freely 1 roams refl))
+        refute [ "gone" ] itself
+
+abbrev pub exiting : List Definition
+exiting = [ of_code 2 quits ]
+
+pub verified : Verified exiting 2 unconfined
+verified = checked quits unconfined (λ R S. quits_proof ⦃R = R⦄ ⦃S = S⦄)
+    (intro exiting refl refl refl)
+
+abbrev pub stop_trace : List Event
+stop_trace = [ requested 0 (record { name = "exit_group"; arguments = [ 1 ]; sent = [] }) ]
+
+pub exits : MayEnd (program exiting) (main_call 2) stopped stop_trace
+unfolding call_table
+exits = by_running (program exiting) (no_scripts (program exiting)) (main_call 2)
+    [] (stopped, stop_trace) refl
+
+-- A single possible read/write execution. The destination of the read is
+-- the source of the write. No oracle supplies bytes to the write request.
+abbrev pub echo : List Definition
+echo = [ of_code 2 (fn [] (Ty.int u8) [ raw_pointer, isize, unit ] λ page count nothing.
+    page ≔ intrinsic map_pages [ word 4096 ]
+    ⨟ count ≔ intrinsic (Intrinsic.system_call "read") [ constant (Ty.int u32) 0, copy page, word 1 ]
+    ⨟ count ≔ intrinsic (Intrinsic.system_call "write") [ constant (Ty.int u32) 1, copy page, word 1 ]
+    ⨟ nothing ≔ intrinsic unmap_pages [ copy page, word 4096 ]
+    ⨟ return (constant (Ty.int u8) 7)
+    ⨟ skip) ]
+
+pub valid_echo : Valid echo
+valid_echo = intro echo refl refl refl
+
+abbrev pub read_a : Exchange
+read_a = record {
+  request = record { name = "read"; arguments = [ 0, 1 ]; sent = [] };
+  received = [ [ 65 ] ]; result = pos 1;
+}
+
+abbrev pub wrote_a : Exchange
+wrote_a = record {
+  request = record { name = "write"; arguments = [ 1, 1 ]; sent = [ [ 65 ] ] };
+  received = []; result = pos 1;
+}
+
+abbrev pub echo_trace : List Event
+echo_trace = [ requested 0 read_a.request, replied 0 read_a,
+    requested 0 wrote_a.request, replied 0 wrote_a ]
+
+pub exchanges : calls_of echo_trace ≡ [ read_a, wrote_a ]
+exchanges = refl
+
+pub echoed : MayEnd (program echo) (main_call 2) (returned (Value.int u8 (pos 7))) echo_trace
+unfolding call_table
+echoed = by_running (program echo) (no_scripts (program echo)) (main_call 2)
+    [ (0, 0), (0, 65) ] (returned (Value.int u8 (pos 7)), echo_trace) refl

@@ -1,0 +1,198 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Every finite upstream execution to an observable halt embeds in a
+-- fair queue run. The terminal suffix publishes forever. Finite prefixes
+-- may contain arbitrary target stalls or delivery delays.
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use Usage, usage_after
+from RattleDenotation.Platform use Event, calls_in
+use RattleInterleave.Queue as Q
+use RattleInterleave.Scheduler as S
+from RattleLanguage.Options use all
+use RattleMachine.Fairness as F
+from RattleMachine.History use Message
+use RattleMachine.Machine as M
+from native.Bool use leb, leb-eq-true_iff, ltb-eq-true_iff
+from std.Bool use and-eq-true_iff, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, sym, ◌≡◌
+
+mod _ {X : Type 0} {s : S.System X} {x y : X} (e : s.Step x y) (r : S.Run s y) where
+  abbrev state : ℕ → X
+  state zero = x
+  state (suc t) = r.state t
+
+  abbrev edge : (t : ℕ) → s.Step (state t) (state (suc t))
+  edge zero = subst (s.Step x) (sym r.starts) e
+  edge (suc t) = r.step t
+
+  abbrev pub prepend : S.Run s x
+  prepend = record { state = state; starts = refl; step = edge }
+
+  shift : {a : s.Agent} {t : ℕ} → S.Eventually r a t → S.Eventually prepend a (suc t)
+  shift (S.disabled t off) = S.disabled (suc t) off
+  shift (S.granted t on) = S.granted (suc t) on
+  shift (S.killed t kill) = S.killed (suc t) kill
+  shift (S.later t rest) = S.later (suc t) (shift rest)
+
+  pub fair : S.Fair r → S.Fair prepend
+  fair live a zero = S.later 0 (shift (live a 0))
+  fair live a (suc t) = shift (live a t)
+
+abbrev pub Shows : M.State → Type 0
+Shows s = (status : R.Status) × (events : List Event) × R.Shows s status events
+
+abbrev pub task : (s : M.State) → Shows s → Usage → (ℕ → ℕ) → ℕ → Q.Task
+task s shown used delays k = record {
+  state = s;
+  status = shown.0;
+  trace = shown.1;
+  shown = shown.2;
+  used = used;
+  delay = delays;
+  watermark = k;
+}
+
+current : (ws : List Message) → all (λ (w : Message). leb 0 w.access) ws ≡ true
+current [] = refl
+current (w ∷ ws) = (and-eq-true_iff _ _).1 ((leb-eq-true_iff _ _).1 omega, current ws)
+
+mod _ (src : R.Source) (hang : R.HangingCalls) where
+  abbrev system : S.System Q.Task
+  system = Q.system src hang
+
+  abbrev pub front : M.State → Usage → (ℕ → M.State × Usage) → ℕ → M.State × Usage
+  front x used _ zero = (x, used)
+  front _ _ tail (suc t) = tail t
+
+  abbrev pub timeline : {x y : M.State} → M.Steps src.program x y → Usage → ℕ → M.State × Usage
+  timeline (M.no_steps x) used = λ _. (x, used)
+  timeline {x} (M.first_step e rest) used =
+      front x used (timeline rest (usage_after src.config (F.mover e) used))
+
+  pub record Hit (x : Q.Task) (goal : M.State) (status : R.Status) (trace : List Event)
+      (history : ℕ → M.State × Usage) : Type 0 where
+    pub run : S.Run system x
+    pub follows : (t : ℕ) → ((run.state t).state, (run.state t).used) ≡ history t
+    pub live : S.Fair run
+    pub time : ℕ
+    pub exact : (run.state time).state ≡ goal
+    pub code : (run.state time).status ≡ status
+    pub calls : (run.state time).trace ≡ trace
+
+  pub extend :
+      {x y : Q.Task} {goal : M.State} {status : R.Status} {trace : List Event}
+      {history : ℕ → M.State × Usage}
+      → Q.Transition src hang x y
+      → Hit y goal status trace history
+      → Hit x goal status trace (front x.state x.used history)
+  extend {x} {history = history} e h = record {
+    run = prepend e h.run;
+    follows = follow;
+    live = fair e h.run h.live;
+    time = suc h.time;
+    exact = h.exact;
+    code = h.code;
+    calls = h.calls;
+  }
+    where
+      follow : (t : ℕ)
+          → (((prepend e h.run).state t).state, ((prepend e h.run).state t).used)
+            ≡ front x.state x.used history t
+      follow zero = refl
+      follow (suc t) = h.follows t
+
+  mod _ (last : M.Outcome) (events : List Event) (shown : Shows (M.halted last events)) where
+    abbrev final : M.State
+    final = M.halted last events
+
+    mod _ (used : Usage) (delays : ℕ → ℕ) where
+      abbrev end : ℕ → Q.Task
+      end = task final shown used delays
+
+      abbrev finish : S.Run system (end 0)
+      finish = record {
+        state = end;
+        starts = refl;
+        step = λ _. record {
+          edge = M.pauses final;
+          cost = refl;
+          grows = omega;
+          current = refl;
+          countdown = λ _ _ _. omega;
+        };
+      }
+
+      suffix : S.Fair finish
+      suffix Q.publish t = S.granted t ((ltb-eq-true_iff t (suc t)).1 omega)
+      suffix (Q.cpu _) t = S.disabled t refl
+
+      done : Hit (end 0) final shown.0 shown.1 λ _. (final, used)
+      done = record {
+        run = finish;
+        follows = λ _. refl;
+        live = suffix;
+        time = 0;
+        exact = refl;
+        code = refl;
+        calls = refl;
+      }
+
+    abbrev before : {x y : M.State} → M.Step src.program x y → Shows y → Shows x
+    before (M.pauses _) view = view
+    before (M.schedules _ w _ _ _ _ _) _ = (R.running, calls_in w.trace, R.is_running)
+    before (M.wakes_up _ w _ _) _ = (R.running, calls_in w.trace, R.is_running)
+
+    abbrev pub observe : {x : M.State} → M.Steps src.program x final → Shows x
+    observe (M.no_steps _) = shown
+    observe (M.first_step e rest) = before e (observe rest)
+
+    pub replay : {x : M.State} (steps : M.Steps src.program x final) (used : Usage) (delays : ℕ → ℕ)
+        → Hit (task x (observe steps) used delays 0) final shown.0 shown.1 (timeline steps used)
+    replay (M.no_steps _) used delays = done used delays
+    replay (M.first_step e rest) used delays =
+        extend
+          record {
+            edge = e;
+            cost = refl;
+            grows = omega;
+            current = current (F.missed_writes e);
+            countdown = λ _ _ _. omega;
+          }
+          (replay rest (usage_after src.config (F.mover e) used) delays)
+
+    pub record Realized : Type 0 where
+      pub first : Q.Task
+      pub starts : R.StartsIn src first.state
+      pub free : first.used ≡ λ _. 0
+      pub original : M.Steps src.program first.state final
+      pub witness :
+          Hit first final shown.0 shown.1
+            (front first.state first.used (timeline original first.used))
+      pub allowed :
+          (r : S.Run system first) → S.Fair r → R.Allows src hang λ t. Q.snapshot (r.state t)
+      pub visible : (r : S.Run system first) (t : ℕ) → B.MayShow src (Q.snapshot (r.state t))
+
+    pub realize :
+        (delays : ℕ → ℕ) (x : M.State) → R.StartsIn src x → M.Steps src.program x final → Realized
+    realize delays x start path =
+        let a = task x (observe path) (λ _. 0) delays 0 in
+        let b = task x (observe path) (λ _. 0) (λ _. 0) 0 in
+        let dispatch : Q.Transition src hang a b = record {
+          edge = M.pauses x;
+          cost = refl;
+          grows = omega;
+          current = refl;
+          countdown = λ _ _ _. omega;
+        } in
+        let hit = extend dispatch (replay path (λ _. 0) λ _. 0) in
+        record {
+          first = a;
+          starts = start;
+          free = refl;
+          original = path;
+          witness = hit;
+          allowed = Q.allowed src hang a start refl;
+          visible = Q.prefix src hang a start refl;
+        }

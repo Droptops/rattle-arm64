@@ -1,0 +1,157 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Derive the ledger directly from the current phase and worker counts.
+-- A denied attempt is charged once in addition to the successful prefix.
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+use ManyDrain.Machine as M
+from ManyDrain.Machine use State, busy, boot, released, stopped
+use ManyJoin as J
+use ManyJoinLink as L
+use ManyJoinLink.Timeline as T
+use ManyJoinLink.Unmap as U
+from RattleArmProof.Fair use blank
+from RattleBehavior.Behavior use Snapshot, running, exited
+use RattleManyFair.Bridge as B
+use RattleManyFair.Observation as O
+from native.Bool use eqb, leb, ltb-eq-false_iff
+from std.Bool use true, false, cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev attempts : ℕ → ℕ → ℕ
+attempts rc k = cond (eqb rc 2) (suc k) k
+
+abbrev which : ℕ → ℕ → O.Outcome
+which rc k = cond (eqb rc 1) O.refused (cond (eqb rc 2) (O.denied k) O.success)
+
+abbrev pending : J.Phase → ℕ → ℕ
+pending J.creating k = k
+pending (J.draining rc) k = attempts rc k
+
+abbrev outcome : J.Phase → ℕ → O.Outcome
+outcome J.creating _ = O.success
+outcome (J.draining rc) k = which rc k
+
+mod _ {n : ℕ} where
+  abbrev pub level : State n → ℕ
+  level boot = 0
+  level (busy phase p _) = suc (pending phase p.made)
+  level (released rc p _) = suc (attempts rc p.made)
+  level (stopped rc p _) = suc (suc (attempts rc p.made))
+
+  abbrev pub close : State n → ℕ
+  close boot = 0
+  close (busy _ _ _) = 0
+  close _ = 1
+
+  abbrev pub snapshot : State n → Snapshot
+  snapshot boot = blank running
+  snapshot (busy phase p _) =
+      O.snapshot (outcome phase p.made) (pending phase p.made) running
+  snapshot (released rc p _) =
+      let r = which rc p.made in
+      U.with_cleanup (T.allocated r) (O.snapshot r (attempts rc p.made) running)
+  snapshot (stopped rc p _) =
+      let r = which rc p.made in
+      U.with_cleanup (T.allocated r) (O.snapshot r (attempts rc p.made) (exited rc))
+
+  pub forward : {s t : State n} → M.Move n s t → (level s ≤ level t) × (close s ≤ close t)
+  forward M.map = (omega, omega)
+  forward M.no_map = (omega, omega)
+  forward (M.create _ _) = (omega, omega)
+  forward (M.refuse _ _) = (omega, omega)
+  forward (M.observe _ _ _ _ _) = (omega, omega)
+  forward (M.add _ _) = (omega, omega)
+  forward (M.wake _ _) = (omega, omega)
+  forward (M.retire _ _) = (omega, omega)
+  forward (M.join _ _) = (omega, omega)
+  forward (M.release _ _) = (omega, omega)
+  forward (M.exit _) = (omega, omega)
+
+mod _ (n : ℕ) (r : O.Outcome) where
+  abbrev pub Stated : ℕ → ℕ → Type 0
+  Stated rc k = (rc ≡ O.value r) × (k ≡ L.grants n r)
+
+  abbrev pub Pending : J.Phase → ℕ → Type 0
+  Pending J.creating k = (T.allocated r ≡ true) × (k ≤ L.grants n r)
+  Pending (J.draining rc) k = Stated rc k
+
+  abbrev pub Fits : State n → Type 0
+  Fits boot = Unit
+  Fits (busy phase p _) = Pending phase p.made
+  Fits (released rc p _) = Stated rc p.made
+  Fits (stopped rc p _) = Stated rc p.made
+
+  planned : (s : O.Outcome) (rc k : ℕ)
+      → (rc ≡ O.value s) × (k ≡ L.grants n s)
+      → (rc ≡ 1 → ⊥)
+      → (T.allocated s ≡ true) × (k ≤ L.grants n s)
+  planned O.refused rc k e forbidden = absurd (forbidden e.0)
+  planned (O.denied i) rc k e _ = (refl, omega only e.1)
+  planned O.success rc k e _ = (refl, omega only e.1)
+
+  pub reflects : {s t : State n} → M.Move n s t → Fits t → Fits s
+  reflects M.map _ = tt
+  reflects M.no_map _ = tt
+  reflects (M.create _ _) e = (e.0, omega only e.1)
+  reflects (M.refuse {p} _ _) e = planned r 2 p.made e (λ clash. omega only clash)
+  reflects (M.observe {p} _ _ _ _ _) e = planned r 42 p.made e (λ clash. omega only clash)
+  reflects (M.add _ _) e = e
+  reflects (M.wake _ _) e = e
+  reflects (M.retire _ _) e = e
+  reflects (M.join _ _) e = e
+  reflects (M.release _ _) e = e
+  reflects (M.exit _) e = e
+
+issued : (n : ℕ) (r : O.Outcome) (rc k : ℕ)
+    → Stated n r rc k
+    → (which rc k ≡ r) × (attempts rc k ≡ O.attempts n r)
+issued n O.refused rc k e = rw (e.0, e.1) (refl, refl)
+issued n (O.denied i) rc k e = rw (e.0, e.1) (refl, refl)
+issued n O.success rc k e = rw (e.0, e.1) (refl, refl)
+
+pre : (n : ℕ) (r : O.Outcome) (k : ℕ) → Pending n r J.creating k
+    → (k ≤ O.attempts n r) × (O.snapshot O.success k running ≡ O.snapshot r k running)
+pre n O.refused k h = absurd (cc only h.0)
+pre n (O.denied i) k h = (omega only h.1, rw ((ltb-eq-false_iff i k).1 h.1))
+pre n O.success k h = (h.1, refl)
+
+mod _ (n : ℕ) (r : O.Outcome) where
+  pub done : (state : State n) → Fits n r state → M.Ended state → O.stop n r ≤ level state
+  done (stopped rc p _) h _ = omega only (issued n r rc p.made h).1
+  done _ _ impossible = absurd impossible
+
+  pub ready : (state : State n) → Fits n r state → 1 ≤ close state
+      → suc (O.attempts n r) ≤ level state
+  ready (released rc p _) h _ = omega only (issued n r rc p.made h).1
+  ready (stopped rc p _) h _ = omega only (issued n r rc p.made h).1
+  ready _ _ bad = absurd (omega only bad)
+
+  pub after_close : (state : State n) → Fits n r state → O.stop n r ≤ level state
+      → 1 ≤ close state
+  after_close boot _ h = absurd (omega only h)
+  after_close (busy J.creating p _) e h = absurd (omega only (h, (pre n r p.made e).0))
+  after_close (busy (J.draining rc) p _) e h =
+      absurd (omega only (h, (issued n r rc p.made e).1))
+  after_close _ _ _ = omega
+
+  abbrev pub expected : State n → Snapshot
+  expected s = U.with_cleanup (cond (leb 1 (close s)) (T.allocated r) false)
+      (O.canonical n r (level s))
+
+  pub agrees : (s : State n) → Fits n r s → snapshot s ≡ expected s
+  agrees boot _ = refl
+  agrees (busy J.creating p _) e =
+    let ok = pre n r p.made e in
+    ok.1 ∙ sym (B.active n r p.made ok.0)
+  agrees (busy (J.draining rc) p _) e =
+    let (tag, count) = issued n r rc p.made e in
+    ap (λ z. O.snapshot z (attempts rc p.made) running) tag
+      ∙ sym (B.active n r (attempts rc p.made) (omega only count))
+  agrees (released rc p _) e =
+    let (tag, count) = issued n r rc p.made e in
+    (λ i. U.with_cleanup (T.allocated (tag i)) (O.snapshot (tag i) (attempts rc p.made) running))
+      ∙ ap (U.with_cleanup (T.allocated r)) (sym (B.active n r (attempts rc p.made) (omega only count)))
+  agrees (stopped rc p _) e =
+    let (tag, count) = issued n r rc p.made e in
+    (λ i. U.with_cleanup (T.allocated (tag i)) (O.snapshot (tag i) (count i) (exited (e.0 i))))
+      ∙ ap (U.with_cleanup (T.allocated r))
+           (sym (B.done n r (suc (suc (attempts rc p.made))) (omega only count)))

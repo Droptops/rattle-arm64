@@ -1,0 +1,431 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Rank until group exit. The proof needs only the first RMW, the first
+-- wake and the first propagated nonzero value. No bound on retries.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use RattleManyFair.Observation as O
+use ManyArm.Machine as M
+use ManyArm.Invariant as I
+from ManyArm.Machine use
+    Action, Agent, PC, Pool, Reader, State, add, at, compare, entry, finish, fork, idle,
+    interrupt, issue, kill, load, parent, parked, poll, publish, retire, stopped, wake
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub record Job : Type 0 where
+  pub fuel : ℕ
+  pub focus : Agent
+
+abbrev job : ℕ → Agent → Job
+job n a = record { fuel = n; focus = a }
+
+abbrev wait : Reader → ℕ → ℕ → ℕ → Job
+wait _ zero _ _ = job 6 add
+wait _ (suc _) zero _ = job 5 wake
+wait _ (suc _) (suc _) zero = job 4 publish
+wait compare (suc _) (suc _) (suc _) = job 3 parent
+wait _ (suc _) (suc _) (suc _) = job 2 parent
+
+abbrev pub rank : ℕ → PC → Pool → Job
+rank n entry _ = job (n + 8) parent
+rank n fork p = job (n - p.made + 7) parent
+rank _ (poll mode) p = wait mode p.word p.wakes p.seen
+rank _ (finish _) _ = job 1 parent
+rank _ (stopped _) _ = job 0 parent
+
+abbrev pub work : ℕ → State → Job
+work n s = rank n s.pc s.pool
+
+abbrev pub Down : Job → Action → Job → Type 0
+Down x a y = (y.fuel < x.fuel) ⊎ ((x ≡ y) × (a ≡ issue x.focus → ⊥))
+
+abbrev pub Decrease : ℕ → State → Action → State → Type 0
+Decrease n s a t = Down (work n s) a (work n t)
+
+abbrev pub Ready : ℕ → State → Type 0
+Ready n s = M.can s.pc s.pool (work n s).focus ≡ true
+
+-- RMW/wake/publication cases that depend on the presence of a previous
+-- event, independent of how many workers have already reached this stage.
+abbrev resume : Reader → Reader
+resume parked = load
+resume m = m
+
+on_add : (m : Reader) (w h v : ℕ) → Down (wait m w h v) (issue add) (wait m (suc w) h v)
+on_add load zero zero zero = inl omega
+on_add load zero zero (suc z) = inl omega
+on_add load zero (suc y) zero = inl omega
+on_add load zero (suc y) (suc z) = inl omega
+on_add load (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_add load (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_add load (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_add load (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_add compare zero zero zero = inl omega
+on_add compare zero zero (suc z) = inl omega
+on_add compare zero (suc y) zero = inl omega
+on_add compare zero (suc y) (suc z) = inl omega
+on_add compare (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_add compare (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_add compare (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_add compare (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_add parked zero zero zero = inl omega
+on_add parked zero zero (suc z) = inl omega
+on_add parked zero (suc y) zero = inl omega
+on_add parked zero (suc y) (suc z) = inl omega
+on_add parked (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_add parked (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_add parked (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_add parked (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+
+on_wake : (m : Reader) (w h v : ℕ) → Down (wait m w h v) (issue wake) (wait (resume m) w (suc h) v)
+on_wake load zero zero zero = inr (refl, λ clash. cc only clash)
+on_wake load zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_wake load zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_wake load zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_wake load (suc x) zero zero = inl omega
+on_wake load (suc x) zero (suc z) = inl omega
+on_wake load (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_wake load (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_wake compare zero zero zero = inr (refl, λ clash. cc only clash)
+on_wake compare zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_wake compare zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_wake compare zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_wake compare (suc x) zero zero = inl omega
+on_wake compare (suc x) zero (suc z) = inl omega
+on_wake compare (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_wake compare (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_wake parked zero zero zero = inr (refl, λ clash. cc only clash)
+on_wake parked zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_wake parked zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_wake parked zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_wake parked (suc x) zero zero = inl omega
+on_wake parked (suc x) zero (suc z) = inl omega
+on_wake parked (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_wake parked (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+
+on_publish : (m : Reader) (w h v : ℕ) → Down (wait m w h v) (issue publish) (wait m w h (suc v))
+on_publish load zero zero zero = inr (refl, λ clash. cc only clash)
+on_publish load zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_publish load zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_publish load zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_publish load (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_publish load (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_publish load (suc x) (suc y) zero = inl omega
+on_publish load (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_publish compare zero zero zero = inr (refl, λ clash. cc only clash)
+on_publish compare zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_publish compare zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_publish compare zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_publish compare (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_publish compare (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_publish compare (suc x) (suc y) zero = inl omega
+on_publish compare (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_publish parked zero zero zero = inr (refl, λ clash. cc only clash)
+on_publish parked zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_publish parked zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_publish parked zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_publish parked (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_publish parked (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_publish parked (suc x) (suc y) zero = inl omega
+on_publish parked (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+
+on_retire : (m : Reader) (w h v : ℕ) → Down (wait m w h v) (issue retire) (wait m w h v)
+on_retire load zero zero zero = inr (refl, λ clash. cc only clash)
+on_retire load zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_retire load zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_retire load zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_retire load (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_retire load (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_retire load (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_retire load (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_retire compare zero zero zero = inr (refl, λ clash. cc only clash)
+on_retire compare zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_retire compare zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_retire compare zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_retire compare (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_retire compare (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_retire compare (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_retire compare (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_retire parked zero zero zero = inr (refl, λ clash. cc only clash)
+on_retire parked zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_retire parked zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_retire parked zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_retire parked (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_retire parked (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_retire parked (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_retire parked (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+
+on_interrupt : (m : Reader) (w h v : ℕ) → Down (wait m w h v) interrupt (wait (resume m) w h v)
+on_interrupt load zero zero zero = inr (refl, λ clash. cc only clash)
+on_interrupt load zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt load zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_interrupt load zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt load (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_interrupt load (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt load (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_interrupt load (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt compare zero zero zero = inr (refl, λ clash. cc only clash)
+on_interrupt compare zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt compare zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_interrupt compare zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt compare (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_interrupt compare (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt compare (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_interrupt compare (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt parked zero zero zero = inr (refl, λ clash. cc only clash)
+on_interrupt parked zero zero (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt parked zero (suc y) zero = inr (refl, λ clash. cc only clash)
+on_interrupt parked zero (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt parked (suc x) zero zero = inr (refl, λ clash. cc only clash)
+on_interrupt parked (suc x) zero (suc z) = inr (refl, λ clash. cc only clash)
+on_interrupt parked (suc x) (suc y) zero = inr (refl, λ clash. cc only clash)
+on_interrupt parked (suc x) (suc y) (suc z) = inr (refl, λ clash. cc only clash)
+
+abbrev selected : Reader → ℕ → ℕ → ℕ → ℕ → Agent → Bool
+selected parked _ _ _ _ parent = false
+selected _ _ _ _ _ parent = true
+selected _ c w _ _ add = ltb w c
+selected _ _ w h _ wake = ltb h w
+selected _ _ w _ v publish = ltb v w
+selected _ _ _ _ _ retire = false
+
+poll_ready : (k : Reader) (c w h v : ℕ)
+    → 0 < c → h ≤ w → v ≤ w → I.sleeping (poll k) h
+    → selected k c w h v (wait k w h v).focus ≡ true
+poll_ready _ c zero _ _ pos _ _ _ = (ltb-eq-true_iff 0 c).1 pos
+poll_ready _ _ (suc w) zero _ _ _ _ _ = (ltb-eq-true_iff 0 (suc w)).1 omega
+poll_ready _ _ (suc w) (suc _) zero _ _ _ _ = (ltb-eq-true_iff 0 (suc w)).1 omega
+poll_ready load _ (suc _) (suc _) (suc _) _ _ _ _ = refl
+poll_ready compare _ (suc _) (suc _) (suc _) _ _ _ _ = refl
+poll_ready parked _ (suc _) (suc _) (suc _) _ _ _ bad = absurd (omega only bad)
+
+chosen : (k : Reader) (p : Pool) (who : Agent)
+    → selected k p.made p.word p.wakes p.seen who ≡ true → M.can (poll k) p who ≡ true
+chosen load _ parent h = h
+chosen load _ add h = h
+chosen load _ wake h = h
+chosen load _ retire h = cc only h
+chosen load _ publish h = h
+chosen compare _ parent h = h
+chosen compare _ add h = h
+chosen compare _ wake h = h
+chosen compare _ retire h = cc only h
+chosen compare _ publish h = h
+chosen parked _ parent h = h
+chosen parked _ add h = h
+chosen parked _ wake h = h
+chosen parked _ retire h = cc only h
+chosen parked _ publish h = h
+pub ready : (n : ℕ) (r : O.Outcome) (pos : 0 < n) (pc : PC) (j : ℕ) (p : Pool)
+    → I.Good n r (at pc j p) → M.live pc ≡ true → Ready n (at pc j p)
+ready _ _ _ entry _ _ _ _ = refl
+ready _ _ _ fork _ _ _ _ = refl
+ready _ _ _ (finish _) _ _ _ _ = refl
+ready _ _ _ (stopped _) _ _ _ h = cc only h
+ready n r pos (poll m) j p g _ =
+    chosen m p _ (poll_ready m p.made p.word p.wakes p.seen
+      (omega only (g.where_at.1, pos)) g.workers.signals g.workers.reads g.queue)
+
+load_step : (n c d w h v : ℕ)
+    → Down (wait load w h v) (issue parent)
+       (rank n (cond (M.nonzero v) (finish 42) (poll compare))
+           (record M.empty { made = c; retired = d; word = w; wakes = h; seen = v }))
+load_step _ _ _ zero _ zero = inr (refl, λ e. cc only e)
+load_step _ _ _ (suc _) zero zero = inr (refl, λ e. cc only e)
+load_step _ _ _ (suc _) (suc _) zero = inr (refl, λ e. cc only e)
+load_step _ _ _ zero _ (suc _) = inl omega
+load_step _ _ _ (suc _) zero (suc _) = inl omega
+load_step _ _ _ (suc _) (suc _) (suc _) = inl omega
+
+test_step : (n c d w h v : ℕ)
+    → Down (wait compare w h v) (issue parent)
+       (rank n (cond (M.nonzero w) (poll load) (poll parked))
+           (record M.empty { made = c; retired = d; word = w; wakes = h; seen = v }))
+test_step _ _ _ zero _ _ = inr (refl, λ e. cc only e)
+test_step _ _ _ (suc _) zero _ = inr (refl, λ e. cc only e)
+test_step _ _ _ (suc _) (suc _) zero = inr (refl, λ e. cc only e)
+test_step _ _ _ (suc _) (suc _) (suc _) = inl omega
+
+parent_step : (n : ℕ) (r : O.Outcome) (pc : PC) (j : ℕ) (p : Pool)
+    → I.Good n r (at pc j p) → Ready n (at pc j p)
+    → Decrease n (at pc j p) (issue parent) (M.control n r pc j p)
+parent_step n O.refused entry j p _ _ = inl omega
+parent_step n (O.denied _) entry j p _ _ = inl omega
+parent_step n O.success entry j p _ _ = inl omega
+parent_step n r fork j p g _ =
+    I.split p.made (M.grants n r)
+      (λ b. Down (rank n fork p) (issue parent)
+        (work n (cond b (at (cond (ltb (suc p.made) n) fork (poll load)) (suc j) (M.grow p))
+          (at (finish 2) (suc j) p))))
+      (λ _. I.split (suc p.made) n
+        (λ b. Down (rank n fork p) (issue parent) (rank n (cond b fork (poll load)) (M.grow p)))
+        (λ lt. inl (omega only lt))
+        (λ _. inl (omega only (below p.word p.wakes p.seen))))
+      (λ _. inl omega)
+  where
+    below : (w h v : ℕ) → (wait load w h v).fuel ≤ 6
+    below zero _ _ = omega
+    below (suc _) zero _ = omega
+    below (suc _) (suc _) zero = omega
+    below (suc _) (suc _) (suc _) = omega
+parent_step n _ (poll load) _ p _ _ = load_step n p.made p.retired p.word p.wakes p.seen
+parent_step n _ (poll compare) _ p _ _ = test_step n p.made p.retired p.word p.wakes p.seen
+parent_step n _ (poll parked) j p _ ready_now =
+    inr (refl, λ eq. clash (ap (enabled p) eq ∙ ready_now))
+  where
+    enabled : Pool → Action → Bool
+    enabled q (issue a) = M.can (poll parked) q a
+    enabled _ _ = false
+    clash : false ≡ true → ⊥
+    clash bad = cc only bad
+parent_step _ _ (finish _) _ _ _ _ = inl omega
+parent_step _ _ (stopped _) _ _ _ bad = cc only bad
+
+abbrev see : State → Action → Bool
+see s (issue who) = M.can s.pc s.pool who
+see _ _ = false
+
+disabled : (n : ℕ) (s : State) → Ready n s → (a : Action) → see s a ≡ false
+    → Decrease n s a s
+disabled n s avail a off =
+    inr (refl, λ eq. clash (sym off ∙ ap (see s) eq ∙ avail))
+  where
+    clash : false ≡ true → ⊥
+    clash h = cc only h
+
+by_pc : (n : ℕ) (r : O.Outcome) (pc : PC) (j : ℕ) (p : Pool)
+    → I.Good n r (at pc j p) → Ready n (at pc j p) → (a : Action)
+    → Decrease n (at pc j p) a (M.active_step n r pc j p a)
+by_pc n r entry j p g ok (issue parent) = parent_step n r entry j p g ok
+by_pc n r entry j p g ok (issue add) =
+    I.split p.word p.made (λ b. Down (rank n entry p) (issue add) (rank n entry (cond b (M.inc p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at entry j p) ok (issue add) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r entry j p g ok (issue wake) =
+    I.split p.wakes p.word (λ b. Down (rank n entry p) (issue wake) (work n (cond b (at (M.unblock entry) j (M.signal p)) (at entry j p))))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at entry j p) ok (issue wake) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r entry j p g ok (issue retire) =
+    I.split p.retired p.wakes (λ b. Down (rank n entry p) (issue retire) (rank n entry (cond b (M.leave p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at entry j p) ok (issue retire) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r entry j p g ok (issue publish) =
+    I.split p.seen p.word (λ b. Down (rank n entry p) (issue publish) (rank n entry (cond b (M.propagate p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at entry j p) ok (issue publish) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r entry j p g ok interrupt = inr (refl, λ eq. cc only eq)
+by_pc n r entry j p g ok idle = disabled n (at entry j p) ok idle refl
+by_pc n r entry j p g ok kill = disabled n (at entry j p) ok kill refl
+by_pc n r fork j p g ok (issue parent) = parent_step n r fork j p g ok
+by_pc n r fork j p g ok (issue add) =
+    I.split p.word p.made (λ b. Down (rank n fork p) (issue add) (rank n fork (cond b (M.inc p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at fork j p) ok (issue add) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r fork j p g ok (issue wake) =
+    I.split p.wakes p.word (λ b. Down (rank n fork p) (issue wake) (work n (cond b (at (M.unblock fork) j (M.signal p)) (at fork j p))))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at fork j p) ok (issue wake) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r fork j p g ok (issue retire) =
+    I.split p.retired p.wakes (λ b. Down (rank n fork p) (issue retire) (rank n fork (cond b (M.leave p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at fork j p) ok (issue retire) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r fork j p g ok (issue publish) =
+    I.split p.seen p.word (λ b. Down (rank n fork p) (issue publish) (rank n fork (cond b (M.propagate p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at fork j p) ok (issue publish) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r fork j p g ok interrupt = inr (refl, λ eq. cc only eq)
+by_pc n r fork j p g ok idle = disabled n (at fork j p) ok idle refl
+by_pc n r fork j p g ok kill = disabled n (at fork j p) ok kill refl
+by_pc n r (poll load) j p g ok (issue parent) = parent_step n r (poll load) j p g ok
+by_pc n r (poll load) j p g ok (issue add) =
+    I.split p.word p.made (λ b. Down (rank n (poll load) p) (issue add) (rank n (poll load) (cond b (M.inc p) p)))
+      (λ _. on_add load p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll load) j p) ok (issue add) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll load) j p g ok (issue wake) =
+    I.split p.wakes p.word (λ b. Down (rank n (poll load) p) (issue wake) (work n (cond b (at (M.unblock (poll load)) j (M.signal p)) (at (poll load) j p))))
+      (λ _. on_wake load p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll load) j p) ok (issue wake) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll load) j p g ok (issue retire) =
+    I.split p.retired p.wakes (λ b. Down (rank n (poll load) p) (issue retire) (rank n (poll load) (cond b (M.leave p) p)))
+      (λ _. on_retire load p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll load) j p) ok (issue retire) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll load) j p g ok (issue publish) =
+    I.split p.seen p.word (λ b. Down (rank n (poll load) p) (issue publish) (rank n (poll load) (cond b (M.propagate p) p)))
+      (λ _. on_publish load p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll load) j p) ok (issue publish) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll load) j p g ok interrupt = on_interrupt load p.word p.wakes p.seen
+by_pc n r (poll load) j p g ok idle = disabled n (at (poll load) j p) ok idle refl
+by_pc n r (poll load) j p g ok kill = disabled n (at (poll load) j p) ok kill refl
+by_pc n r (poll compare) j p g ok (issue parent) = parent_step n r (poll compare) j p g ok
+by_pc n r (poll compare) j p g ok (issue add) =
+    I.split p.word p.made (λ b. Down (rank n (poll compare) p) (issue add) (rank n (poll compare) (cond b (M.inc p) p)))
+      (λ _. on_add compare p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll compare) j p) ok (issue add) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll compare) j p g ok (issue wake) =
+    I.split p.wakes p.word (λ b. Down (rank n (poll compare) p) (issue wake) (work n (cond b (at (M.unblock (poll compare)) j (M.signal p)) (at (poll compare) j p))))
+      (λ _. on_wake compare p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll compare) j p) ok (issue wake) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll compare) j p g ok (issue retire) =
+    I.split p.retired p.wakes (λ b. Down (rank n (poll compare) p) (issue retire) (rank n (poll compare) (cond b (M.leave p) p)))
+      (λ _. on_retire compare p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll compare) j p) ok (issue retire) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll compare) j p g ok (issue publish) =
+    I.split p.seen p.word (λ b. Down (rank n (poll compare) p) (issue publish) (rank n (poll compare) (cond b (M.propagate p) p)))
+      (λ _. on_publish compare p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll compare) j p) ok (issue publish) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll compare) j p g ok interrupt = on_interrupt compare p.word p.wakes p.seen
+by_pc n r (poll compare) j p g ok idle = disabled n (at (poll compare) j p) ok idle refl
+by_pc n r (poll compare) j p g ok kill = disabled n (at (poll compare) j p) ok kill refl
+by_pc n r (poll parked) j p g ok (issue parent) = parent_step n r (poll parked) j p g ok
+by_pc n r (poll parked) j p g ok (issue add) =
+    I.split p.word p.made (λ b. Down (rank n (poll parked) p) (issue add) (rank n (poll parked) (cond b (M.inc p) p)))
+      (λ _. on_add parked p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll parked) j p) ok (issue add) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll parked) j p g ok (issue wake) =
+    I.split p.wakes p.word (λ b. Down (rank n (poll parked) p) (issue wake) (work n (cond b (at (M.unblock (poll parked)) j (M.signal p)) (at (poll parked) j p))))
+      (λ _. on_wake parked p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll parked) j p) ok (issue wake) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll parked) j p g ok (issue retire) =
+    I.split p.retired p.wakes (λ b. Down (rank n (poll parked) p) (issue retire) (rank n (poll parked) (cond b (M.leave p) p)))
+      (λ _. on_retire parked p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll parked) j p) ok (issue retire) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll parked) j p g ok (issue publish) =
+    I.split p.seen p.word (λ b. Down (rank n (poll parked) p) (issue publish) (rank n (poll parked) (cond b (M.propagate p) p)))
+      (λ _. on_publish parked p.word p.wakes p.seen)
+      (λ le. disabled n (at (poll parked) j p) ok (issue publish) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (poll parked) j p g ok interrupt = on_interrupt parked p.word p.wakes p.seen
+by_pc n r (poll parked) j p g ok idle = disabled n (at (poll parked) j p) ok idle refl
+by_pc n r (poll parked) j p g ok kill = disabled n (at (poll parked) j p) ok kill refl
+by_pc n r (finish rc) j p g ok (issue parent) = parent_step n r (finish rc) j p g ok
+by_pc n r (finish rc) j p g ok (issue add) =
+    I.split p.word p.made (λ b. Down (rank n (finish rc) p) (issue add) (rank n (finish rc) (cond b (M.inc p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at (finish rc) j p) ok (issue add) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (finish rc) j p g ok (issue wake) =
+    I.split p.wakes p.word (λ b. Down (rank n (finish rc) p) (issue wake) (work n (cond b (at (M.unblock (finish rc)) j (M.signal p)) (at (finish rc) j p))))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at (finish rc) j p) ok (issue wake) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (finish rc) j p g ok (issue retire) =
+    I.split p.retired p.wakes (λ b. Down (rank n (finish rc) p) (issue retire) (rank n (finish rc) (cond b (M.leave p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at (finish rc) j p) ok (issue retire) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (finish rc) j p g ok (issue publish) =
+    I.split p.seen p.word (λ b. Down (rank n (finish rc) p) (issue publish) (rank n (finish rc) (cond b (M.propagate p) p)))
+      (λ _. inr (refl, λ eq. cc only eq))
+      (λ le. disabled n (at (finish rc) j p) ok (issue publish) ((ltb-eq-false_iff _ _).1 le))
+by_pc n r (finish rc) j p g ok interrupt = inr (refl, λ eq. cc only eq)
+by_pc n r (finish rc) j p g ok idle = disabled n (at (finish rc) j p) ok idle refl
+by_pc n r (finish rc) j p g ok kill = disabled n (at (finish rc) j p) ok kill refl
+by_pc _ _ (stopped _) _ _ _ bad _ = cc only bad
+
+pub descend : (n : ℕ) (r : O.Outcome) → 0 < n → (pc : PC) (j : ℕ) (p : Pool)
+    → I.Good n r (at pc j p) → M.live pc ≡ true → (a : Action)
+    → Decrease n (at pc j p) a (M.move n r pc j p a)
+descend n r pos entry j p g on = by_pc n r entry j p g (ready n r pos entry j p g on)
+descend n r pos fork j p g on = by_pc n r fork j p g (ready n r pos fork j p g on)
+descend n r pos (poll load) j p g on = by_pc n r (poll load) j p g (ready n r pos (poll load) j p g on)
+descend n r pos (poll compare) j p g on = by_pc n r (poll compare) j p g (ready n r pos (poll compare) j p g on)
+descend n r pos (poll parked) j p g on = by_pc n r (poll parked) j p g (ready n r pos (poll parked) j p g on)
+descend n r pos (finish rc) j p g on = by_pc n r (finish rc) j p g (ready n r pos (finish rc) j p g on)
+descend _ _ _ (stopped _) _ _ _ bad = absurd (cc only bad)

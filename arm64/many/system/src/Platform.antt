@@ -1,0 +1,151 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The platform runs the graph interpreter. A projection theorem transports
+-- all seven obligations, including every prefix and fair infinite behavior.
+from Prim.Native.Nat use ℕ, suc, ◌<◌
+use ManyArm.Machine as M
+use ManyArm.Schedule as S
+use ManyArm.Platform as P
+use ManyArm.Certificate as C
+use ManyArm.Image as E
+use ManyArm.Dispatch as D
+use HeapArm.Platform as Heap
+use ManyIdentities as W
+use ManyCoherence as Q
+use ManySystem.Graph as G
+use ManyBlocks as A
+use A64Threads.Platform as H
+use RattleArmProof.Loader as ELF
+use RattleArmProof.Linux as L
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+use RattleManyFair.Observation as O
+use RattleManyMir as Mir
+from RattleManyFair.Bridge use src
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (first : P.Task) (o : O.Outcome) where
+  abbrev n : ℕ
+  n = P.count first.words
+
+  abbrev pub tick : G.Run n o → ℕ → P.Task
+  tick r t =
+      let s = G.state n o r t in
+      record first { cpu = s; snapshot = M.observe o s }
+
+  abbrev pub reachable : P.Task → Type 0
+  reachable now = (r : G.Run n o) × (t : ℕ) × (now ≡ tick r t)
+
+  pub record Detailed (r : G.Run n o) : Type 0 where
+    pub graph : Q.Counter n r.input.graph
+    pub projected : (t : ℕ) → (tick r t).cpu ≡ S.state n o r.input.schedule t
+    pub history : W.History n o r.input.schedule
+    pub labels : (t : ℕ) → W.project (history.at t) (tick r t).cpu.pool.seen ≡ (tick r t).cpu.pool
+    pub instructions : (t : ℕ) → D.Backed first.words n o (tick r t).cpu
+        (r.input.schedule.choice t) (tick r (suc t)).cpu
+
+  abbrev pub execution : B.Execution P.Task
+  execution = record (P.execution first o) {
+    Defined = (P.execution first o).Defined × ((r : G.Run n o) → Detailed r);
+    Reachable = reachable;
+    WaitsForReturn = (r : G.Run n o) (t : ℕ) → P.waited o (tick r t).cpu;
+    Run = G.Run n o;
+    state = tick;
+    Fair = λ r. S.Fair n o r.input.schedule;
+    NeverKilled = λ r. S.Alive n o r.input.schedule;
+  }
+
+abbrev pub machine : H.Host → R.HangingCalls → P.Task → P.Policy → B.Execution P.Task
+machine _ _ first a = execution first (P.answer (P.count first.words) a first.file first.launch)
+
+abbrev pub platform : B.Platform
+platform = record P.platform { machine = machine }
+
+abbrev pub IsCompiledFrom : ℕ → List ℕ → Type 0
+IsCompiledFrom n = B.IsCompiledFrom platform L.defaults (Mir.program_at n) 2
+
+mod _ (n : ℕ) (pos : 0 < n) (small : n < 4294967296) where
+  abbrev image : List ℕ
+  image = E.emit n
+
+  mod _ (h : H.Host) (l : ELF.Launch) (hang : R.HangingCalls) (a : P.Policy) where
+    abbrev first : P.Task
+    first = P.begin h image (A.code n) l
+
+    abbrev o : O.Outcome
+    o = P.answer n a image l
+
+    abbrev Standard : Type 0
+    Standard = B.RunsAs P.platform (src n) hang first (P.machine h hang first a)
+
+    same : (r : G.Run n o) (t : ℕ) → tick first o r t ≡ P.tick first o r.input.schedule t
+    same r t = ap (λ s. record first { cpu = s; snapshot = M.observe o s }) (G.projects n o r pos t)
+
+    within : (now : P.Task) → reachable first o now → P.reachable first o now
+    within _ (r, t, eq) = (r.input.schedule, t, eq ∙ same r t)
+
+    mod _ (old : Standard) (r : G.Run n o) where
+      abbrev schedule : S.Run
+      schedule = r.input.schedule
+
+      detailed : O.admissible n o → Detailed first o r
+      detailed allowed =
+          let hst = W.history n o schedule pos allowed in
+          let eq = G.projects n o r pos in
+          record {
+            graph = Q.from_fragment n r.input.graph pos r.input.shape r.input.requirements;
+            projected = eq;
+            history = hst;
+            labels = λ t. subst (λ s. W.project (hst.at t) s.pool.seen ≡ s.pool)
+              (sym (eq t)) (hst.exact t);
+            instructions = λ t.
+              subst (λ dst. D.Backed (A.code n) n o (tick first o r t).cpu (schedule.choice t) dst)
+                  (sym (eq (suc t)))
+                (subst (λ s. D.Backed (A.code n) n o s (schedule.choice t) (S.state n o schedule (suc t)))
+                  (sym (eq t)) (old.is_defined.3 schedule t (schedule.choice t)));
+          }
+
+      allows : S.Fair n o schedule → S.Alive n o schedule
+          → R.Allows (src n) hang (λ t. (tick first o r t).snapshot)
+      allows fair alive =
+          subst (R.Allows (src n) hang) (λ i t. (sym (same r t) i).snapshot)
+            (old.is_allowed schedule fair alive)
+
+    runs : O.admissible n o → Standard → B.RunsAs platform (src n) hang first (machine h hang first a)
+    runs allowed old = record {
+      is_defined = (old.is_defined, λ r. detailed old r allowed);
+      keeps_to_subset = λ t reach. old.keeps_to_subset t (within t reach);
+      has_rights = λ t reach. old.has_rights t (within t reach);
+      waits_for_return = λ r t. subst (P.waited o) (sym (G.projects n o r pos t))
+          (old.waits_for_return r.input.schedule t);
+      follows_table = λ t reach. old.follows_table t (within t reach);
+      is_explained = λ t reach. old.is_explained t (within t reach);
+      is_allowed = allows old;
+    }
+
+    all_starts : (t : P.Task) → R.IsSafe (src n) → H.available (src n) h l
+        → P.start h hang image l t → B.RunsAs platform (src n) hang t (machine h hang t a)
+    all_starts t safe host (words, begun, eq) =
+        let loaded = E.loaded n small in
+        let (valid, exact) = loaded.only l words begun in
+        let standard = (C.compiled n pos small).is_executable.runs h l hang first safe host
+            (A.code n, loaded.loads l valid, refl) a in
+        let allowed = P.legal n (Heap.granted (a.mapping image l)) a.capacity in
+        subst (λ root. B.RunsAs platform (src n) hang root (machine h hang root a))
+            (sym (eq ∙ ap (λ ws. P.begin h image ws l) exact)) (runs allowed standard)
+
+  pub compiled : IsCompiledFrom n (E.emit n)
+  compiled =
+      let raw = C.compiled n pos small in
+      let exe = raw.is_executable in
+      record {
+        is_for_linux = raw.is_for_linux;
+        has_signature = raw.has_signature;
+        is_executable = record {
+          loads = exe.loads;
+          no_writable_code = exe.no_writable_code;
+          locals_size = exe.locals_size;
+          locals_need_it = exe.locals_need_it;
+          runs = λ h l hang t safe host started a. all_starts h l hang a t safe host started;
+        };
+      }

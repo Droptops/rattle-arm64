@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Build a diagram by induction. The caller only supplies a seed and a
+-- one-step update valid under its invariant, without constructing an MIR
+-- run, a global state assignment, a clock or an explanation.
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use Usage, usage_after
+from RattleLanguage.Options use all
+use RattleMachine.Fairness as F
+from RattleMachine.History use Message
+from RattleMachine.Machine use State, Step
+from RattleMachine.Thread use Thread
+use RattleRefinement.Clock as C
+use RattleRefinement.Local as L
+from native.Bool use leb
+from std.Bool use true
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- Target events local to a slot. For example, a thread is disabled or
+-- selected by the target scheduler, or propagation passed a threshold.
+pub record Events : Type 1 where
+  pub service : C.Point → ℕ → Type 0
+  pub visible : C.Point → ℕ → Type 0
+
+pub record Model (src : R.Source) (hang : R.HangingCalls) (out : R.Behavior) : Type 1 where
+  pub width : ℕ → ℕ
+  pub events : Events
+  pub Frame : Type 0
+  pub state : Frame → State
+  pub used : Frame → Usage
+  pub good : C.Point → Frame → Type 0
+  pub seed : Frame
+  pub starts : R.StartsIn src (state seed)
+  pub free : used seed ≡ λ _. 0
+  pub initial : good (C.at 0 0) seed
+  pub update : C.Point → Frame → Frame
+  pub preserves :
+      (p : C.Point) → C.fits width p → (x : Frame) → good p x → good (C.next width p) (update p x)
+  pub local : (p : C.Point)
+      → C.fits width p
+      → (x : Frame) → good p x
+      → (e : Step src.program (state x) (state (update p x))) × (used (update p x)
+          ≡ usage_after src.config (F.mover e) (used x))
+        × ((id : ℕ)
+            → events.service p id
+            → F.is_runnable (F.in_calls hang) (state x) id ≡ true
+            → (thread : Thread) × F.mover e ≡ some (id, thread))
+        × ((k : ℕ)
+            → events.visible p k
+            → all (λ (m : Message). leb k m.access) (F.missed_writes e) ≡ true)
+  pub inspect : (t : ℕ) (x : Frame) → good (C.at t 0) x → L.Matches src (state x) (used x) (out t)
+
+mod _ {src : R.Source} {hang : R.HangingCalls} {out : R.Behavior} (m : Model src hang out) where
+  abbrev trace : ℕ → m.Frame
+  trace zero = m.seed
+  trace (suc i) = m.update (C.cursor m.width i) (trace i)
+
+  pub holds : (i : ℕ) → m.good (C.cursor m.width i) (trace i)
+  holds zero = m.initial
+  holds (suc i) = m.preserves (C.cursor m.width i) (C.bounded m.width i) (trace i) (holds i)
+
+  abbrev frame : C.Point → m.Frame
+  frame p = trace (C.index m.width p)
+
+  valid : (p : C.Point) → C.fits m.width p → m.good p (frame p)
+  valid p fit = subst (λ q. m.good q (frame p)) (C.hit m.width p fit) (holds (C.index m.width p))
+
+  next : (p : C.Point) → C.fits m.width p → frame (C.next m.width p) ≡ m.update p (frame p)
+  next p fit =
+      ap trace (C.increment m.width p fit) ∙ ap (λ q. m.update q (frame p)) (C.hit m.width p fit)
+
+  abbrev Edge : C.Point → m.Frame → Type 0
+  Edge p y =
+      (e : Step src.program (m.state (frame p)) (m.state y)) × (m.used y
+        ≡ usage_after src.config (F.mover e) (m.used (frame p)))
+      × ((id : ℕ)
+          → m.events.service p id
+          → F.is_runnable (F.in_calls hang) (m.state (frame p)) id ≡ true
+          → (thread : Thread) × F.mover e ≡ some (id, thread))
+      × ((k : ℕ)
+          → m.events.visible p k
+          → all (λ (x : Message). leb k x.access) (F.missed_writes e) ≡ true)
+
+  edge : (p : C.Point) → C.fits m.width p → Edge p (frame (C.next m.width p))
+  edge p fit = subst (Edge p) (sym (next p fit)) (m.local p fit (frame p) (valid p fit))
+
+  pub diagram : L.Diagram src out
+  diagram = record {
+    width = m.width;
+    state = λ p. m.state (frame p);
+    used = λ p. m.used (frame p);
+    starts = m.starts;
+    free = m.free;
+    edge = λ p fit. (edge p fit).0;
+    charge = λ p fit. (edge p fit).1;
+    boundary = λ t. m.inspect t (frame (C.at t 0)) (valid (C.at t 0) omega);
+  }
+
+  pub record Recurs : Type 0 where
+    pub threads :
+        (id t : ℕ) → (p : C.Point) × (t ≤ p.tick) × C.fits m.width p × m.events.service p id
+    pub writes :
+        (k : ℕ) → (t : ℕ) × ((p : C.Point) → t ≤ p.tick → C.fits m.width p → m.events.visible p k)
+
+  pub progress : Recurs → L.Progress diagram hang
+  unfolding diagram
+  progress recurs = record {
+    threads = λ id t.
+        let (p, late, fit, service) = recurs.threads id t in
+        (p, late, fit, λ valid. (edge p valid).2 id service);
+    writes = λ k.
+        let (t, barriers) = recurs.writes k in
+        (t, λ p late fit. (edge p fit).3 k (barriers p late fit));
+  }
+
+  pub allows : Recurs → R.Allows src hang out
+  allows recurs = L.allows diagram hang (progress recurs)

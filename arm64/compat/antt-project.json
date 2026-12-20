@@ -1,0 +1,20 @@
+{
+  "name": "RattleArmCompat",
+  "mounts": {
+    "RattleArmProof": "../proof",
+    "RattleArm": "../frontend",
+    "Rattle.linux": "../../rattle/build/mounts/linux",
+    "RattleBehavior": "../../rattle/compiler/backend/refinement/behavior",
+    "RattleDenotation": "../../rattle/logic/semantics/denotation",
+    "RattleLanguage": "../../rattle/logic/semantics/language",
+    "X86": "../../rattle/compiler/backend/refinement/model/source/x86",
+    "X86User": "../../rattle/compiler/backend/refinement/model/source/x86-user",
+    "native": "../../antt/lib/native",
+    "std": "../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

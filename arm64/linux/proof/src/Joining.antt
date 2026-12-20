@@ -1,0 +1,93 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from RattleContractsTests.Threads.Joining.Whole. Link the
+-- mapping, spinning and thread handle crates on ARM, with no TLS premise.
+from RattleArmLinuxProof.Model use target
+from RattleArmLinuxProof.Link use known
+from RattleArmLinuxProof.Counter use Needed, with_linux
+from std.Bool use true
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {0} use Resources
+from RattleContracts.AtomicSteps {0} use HasAtomics
+from RattleContracts.Crate {0} use Implements, Sees, declares
+from RattleContracts.Main {0} use
+    Executable, ExecutableProof, InExecutable, IsAdequate
+from RattleContracts.Theorem {0} use apart, apart_where, no_more, ◌&◌
+from RattleContractsTests.Memory.Heap.Interface {0} use plain_callee
+from RattleContractsTests.Memory.Heap.Pages {0} use pages_crate, pages_proved
+from RattleContractsTests.Support.Harness {0} use
+    IsPlain, portable, runs_to_the_end, passes, plain_main, plain_proof
+from RattleContractsTests.Threads.Joining.Handles {0} use
+    HandlesDeclare, IsZeroOrOne, child, child_meets, child_spec, handle_crate,
+    handle_exports, handles_proved, main_contract, main_fold, one_declared, one_id, two_declared,
+    two_id
+from RattleContractsTests.Threads.Joining.Spin {0} use
+    spin_crate, spin_exports, spin_proved
+from RattleLanguage.Syntax use Function, u8
+from RattleLanguage.Types use Declarations
+from RattleOwnership.Setting {0} use Setting, the_base, the_declarations
+from RattleOwnership.Values use int_type
+from RattleSep.Statements.Features use HasMapping, HasThreads
+from RattleSpecs.Forms.Picking {0, 0} use row_of
+from RattleSpecs.Proofs.SepAssertion {0} use itself
+from std.List use [], ◌∷◌
+from std.Path use refl, subst, ◌≡◌
+
+abbrev pub joining : (its_child : Function) (main : ℕ) → Executable
+joining its_child main =
+    with_linux (portable (target, known.valid) [ pages_crate, spin_crate, handle_crate its_child ] main (int_type u8) main_fold
+      IsZeroOrOne)
+
+-- A proof of the child, from all that its crate sees.
+pub record IsChild (its_child : Function) : Type (0 + 3) where
+  pub meets : ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃A : HasAtomics⦄ ⦃has_threads : HasThreads⦄
+      → Sees spin_exports
+      → Sees handle_exports
+      → Implements its_child [] child_spec
+
+links : (its_child : Function) (main : ℕ)
+    → IsPlain (joining its_child main)
+    → ((D : Declarations)
+        → HandlesDeclare ⦃D = D⦄ (plain_callee main) (row_of (main_contract ⦃D = D⦄)))
+    → IsChild its_child
+    → IsAdequate (joining its_child main)
+links its_child main checks declared is_child =
+    passes e (record { checks = checks; proof = proof })
+  where
+    e : Executable
+    e = joining its_child main
+
+    proof : ⦃R : Resources⦄ ⦃S : Setting⦄ → InExecutable e → ExecutableProof e
+    proof inside =
+        let (maps, (spins, (me, _))) = inside.sees in
+        plain_proof inside refl
+          (apart_where (λ D. HasMapping ⦃D = D⦄)
+              (subst (λ D. HasMapping ⦃D = D⦄) inside.declarations (record { it = refl })) no_more
+              λ R S _ met. let instance mapping = met.0 in pages_proved ⦃R = R⦄ ⦃S = S⦄,
+            (apart no_more λ R S _. spin_proved ⦃R = R⦄ ⦃S = S⦄,
+            (apart_where Needed
+              (subst Needed inside.declarations (record { aligned = omega }, record { it = refl }))
+              (maps & spins & me & no_more)
+              λ R S _ met maps spins me.
+                let instance threads = met.0.1 in
+                handles_proved ⦃R = R⦄ ⦃S = S⦄ ⦃A = met.0.0⦄ (me.defines {id = 1900} refl) me maps
+                  its_child (is_child.meets ⦃R = R⦄ ⦃S = S⦄ ⦃A = met.0.0⦄ spins me),
+            tt)))
+          (plain_main {c = main_contract} (declares me (declared _)) (λ _. tt) (λ _. refl)
+            (λ _. ((tt, refl), itself)) λ _ _. itself)
+
+pub child_is_accepted : IsChild child
+child_is_accepted = record { meets = λ _ me. child_meets (me.defines {id = 1900} refl) }
+
+pub joins_one : IsAdequate (joining child one_id)
+joins_one = links child one_id refl (λ _. one_declared) child_is_accepted
+
+pub joins_two : IsAdequate (joining child two_id)
+joins_two = links child two_id refl (λ _. two_declared) child_is_accepted
+
+pub one_runs : runs_to_the_end (joining child one_id) ≡ true
+one_runs = refl
+
+pub two_run : runs_to_the_end (joining child two_id) ≡ true
+two_run = refl

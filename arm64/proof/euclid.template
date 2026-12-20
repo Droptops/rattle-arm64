@@ -1,0 +1,35 @@
+            q ← reserving "b" "qb" refl
+            p ← reserving "a" "pa" refl
+            storing "a" refl itself
+            storing "b" refl itself
+            s ← reserving "outer" "outer_block" refl
+            looping (record {
+                Ghost = Phase;
+                locals = λ _. [];
+                holds = λ n.
+                    points (int_type u8) full_share p (Value.int u8 (pos (operands n).0))
+                    ∗ points (int_type u8) full_share q (Value.int u8 (pos (operands n).1));
+                size = remaining;
+              }) @FIRST@ [ "a", "b" ] "pair" refl itself
+              (elim [
+@ITERATIONS@              | done ↦ do
+                  have [ "pair" ] [ "a", "b" ] itself
+                  r ← reserving "tmp" "rt" refl
+                  loading _ _ "b" refl itself
+                  storing "tmp" refl itself
+                  assigning refl
+                  loading _ _ "tmp" refl itself
+                  assigning refl
+                  releasing "tmp" "rt" refl (mono (points_room _ _ _) itself)
+                  deciding false refl refl
+                  assigning refl
+                  assigning refl
+                  storing "outer" refl itself
+                  releasing "outer" "outer_block" refl (mono (points_room _ _ _) itself)
+                  loading _ _ "a" refl itself
+                  releasing "a" "pa" refl (mono (points_room _ _ _) itself)
+                  releasing "b" "qb" refl (mono (points_room _ _ _) itself)
+                  assigning refl
+                  returning refl
+                  leaving [] refl (give refl)
+              ]))

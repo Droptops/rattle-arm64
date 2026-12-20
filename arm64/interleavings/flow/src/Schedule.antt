@@ -1,0 +1,134 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Weak fairness per continuously enabled class. Children at the same
+-- boundary are indistinguishable. Servicing one takes it out of that class.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+use RattleManyFair.Observation as O
+use ManyArm.Machine as M
+use ManyArm.Invariant as I
+use ManyArm.Rank as K
+from ManyArm.Machine use Agent, PC, Pool, State, at, entry, fork, poll, finish, stopped
+from native.Nat use add-suc, add-zero, le_dest
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+use ArmFlow.Step as T
+
+abbrev pub enabled : State → Agent → Bool
+enabled s = M.can s.pc s.pool
+
+closed : (n : ℕ) (o : O.Outcome) (pc : PC) (j : ℕ) (p : Pool)
+    → I.Good n o (at pc j p) → M.live pc ≡ false → O.stop n o ≤ M.stage pc j
+closed _ _ entry _ _ _ bad = cc only bad
+closed _ _ fork _ _ _ bad = cc only bad
+closed _ _ (poll _) _ _ _ bad = cc only bad
+closed _ _ (finish _) _ _ _ bad = cc only bad
+closed _ _ (stopped _) _ _ g _ = omega only g.where_at.0
+
+cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+cases true = inl refl
+cases false = inr refl
+
+mod _ (n : ℕ) (o : O.Outcome) (r : T.Run n o) where
+  abbrev pub state : ℕ → State
+  state = r.state
+
+  -- A later kill token cannot revoke a completed normal exit.
+  abbrev pub Alive : Type 0
+  Alive = (t : ℕ) → M.live (state t).pc ≡ true → r.schedule.choice t ≡ M.kill → ⊥
+
+  abbrev pub phase : ℕ → ℕ
+  phase t = M.level (state t)
+
+  pub data Eventually (who : Agent) : ℕ → Type 0 where
+    disabled : (t : ℕ) → enabled (state t) who ≡ false → Eventually who t
+    served : (t : ℕ) → r.schedule.choice t ≡ M.issue who → Eventually who t
+    killed : (t : ℕ) → r.schedule.choice t ≡ M.kill → Eventually who t
+    later : (t : ℕ) → Eventually who (suc t) → Eventually who t
+
+  abbrev pub Fair : Type 0
+  Fair = (who : Agent) (t : ℕ) → Eventually who t
+
+  mod _ (pos : 0 < n) (valid : O.admissible n o) where
+    pub holds : (t : ℕ) → I.Good n o (state t)
+    holds zero = subst (I.Good n o) (sym r.first) (I.initial n o)
+    holds (suc t) = (T.safe n o r pos valid t (holds t)).0
+
+    increases : (t : ℕ) → phase t ≤ phase (suc t)
+    increases t = (T.safe n o r pos valid t (holds t)).1
+
+    forward : (i m : ℕ) → phase i ≤ phase (i + m)
+    forward i zero = subst (λ j. phase i ≤ phase j) (sym (add-zero i)) omega
+    forward i (suc m) = subst (λ j. phase i ≤ phase j) (sym (add-suc i m))
+        (omega only (forward i m, increases (i + m)))
+
+    pub monotone : (i j : ℕ) → i ≤ j → phase i ≤ phase j
+    monotone i j le =
+        let (m, eq) = le_dest le in
+        subst (λ t. phase i ≤ phase t) eq (forward i m)
+
+    abbrev work : ℕ → K.Job
+    work t = K.work n (state t)
+
+    abbrev Done : Type 0
+    Done = (t : ℕ) × O.stop n o ≤ phase t
+
+    end : (t : ℕ) → M.live (state t).pc ≡ false → Done
+    end t off = (t, closed n o (state t).pc (state t).calls (state t).pool (holds t) off)
+
+    abbrev Progress : ℕ → Type 0
+    Progress t = Done ⊎ ((u : ℕ) × (work u).fuel < (work t).fuel)
+
+    drops : (t : ℕ) → M.live (state t).pc ≡ true
+        → K.Down (work t) (r.schedule.choice t) (work (suc t))
+    drops t on = T.drops n o r pos valid t (holds t) on
+
+    ready : (t : ℕ) → M.live (state t).pc ≡ true
+        → enabled (state t) (work t).focus ≡ true
+    ready t = K.ready n o pos (state t).pc (state t).calls (state t).pool (holds t)
+
+    mod _ (alive : Alive) where
+      descend : {who : Agent} {t : ℕ} → Eventually who t → who ≡ (work t).focus → Progress t
+      descend (disabled t off) same = elim (cases (M.live (state t).pc)) [
+        | inr done ↦ inl (end t done)
+        | inl on ↦ absurd (false≢true
+            (sym off ∙ ap (enabled (state t)) same ∙ ready t on))
+      ]
+      descend (killed t h) _ = elim (cases (M.live (state t).pc)) [
+        | inl on ↦ absurd (alive t on h)
+        | inr off ↦ inl (end t off)
+      ]
+      descend (served t turn) same = elim (cases (M.live (state t).pc)) [
+        | inr done ↦ inl (end t done)
+        | inl on ↦ elim (drops t on) [
+          | inl smaller ↦ inr (suc t, smaller)
+          | inr held ↦ absurd (held.1 (turn ∙ ap M.issue same))
+        ]
+      ]
+      descend (later t rest) same = elim (cases (M.live (state t).pc)) [
+        | inr done ↦ inl (end t done)
+        | inl on ↦ elim (drops t on) [
+          | inl smaller ↦ inr (suc t, smaller)
+          | inr held ↦ elim (descend rest (same ∙ ap (λ j. j.focus) held.0)) [
+              | inl done ↦ inl done
+              | inr less ↦ inr (less.0, omega only (less.1, ap (λ j. j.fuel) held.0))
+            ]
+        ]
+      ]
+
+      mod _ (fair : Fair) where
+        progress : (t : ℕ) → Progress t
+        progress t = descend (fair (work t).focus t) refl
+
+        terminate : (bound t : ℕ) → (work t).fuel ≤ bound → Done
+        terminate zero t le = elim (progress t) [
+          | inl done ↦ done
+          | inr less ↦ absurd (omega only (less.1, le))
+        ]
+        terminate (suc m) t le = elim (progress t) [
+          | inl done ↦ done
+          | inr less ↦ terminate m less.0 (omega only (less.1, le))
+        ]
+
+        pub eventual : (u : ℕ) × O.stop n o ≤ phase u
+        eventual = terminate (work 0).fuel 0 omega

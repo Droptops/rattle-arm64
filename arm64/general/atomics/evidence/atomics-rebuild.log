@@ -1,0 +1,70 @@
+INPUT /tmp/atomics-iuwerl_q/compete
+ELF 444189f7355d4e3b7ffb79450ba2f5e7fdaba748defa6ed50d65da1d1c9cf4d7 /tmp/atomics-iuwerl_q/0/image 12 payload sites
+  load 1B pc=0x1194 word=0x08dffe73
+  load 2B pc=0x115c word=0x48dffe73
+  load 4B pc=0x118c word=0x88dffe73
+  load 8B pc=0x1184 word=0xc8dffe73
+  store 1B pc=0x1274 word=0x089ffe76
+  store 2B pc=0x1240 word=0x489ffe76
+  store 4B pc=0x126c word=0x889ffe76
+  store 8B pc=0x1264 word=0xc89ffe76
+  cas 1B pc=0x2d00 word=0x08e0fc41
+  cas 2B pc=0x2d40 word=0x48e0fc41
+  cas 4B pc=0x2d80 word=0x88e0fc41
+  cas 8B pc=0x2dc0 word=0xc8e0fc41
+"LinkedAtomics.checked" : "GeneralAtomics.CheckedAll" "LinkedAtomics.sites"
+-- it rests on 107 other items; items that took an answer from native code: 60; axioms: none
+"LinkedAtomics.serial" : (t : "GeneralAtomics.Trace" "LinkedAtomics.sites") → (g : "GeneralMemory.Relations.Arm" ("GeneralAtomics.program" "LinkedAtomics.sites" t)) → "GeneralMemory.Serial" ("GeneralAtomics.program" "LinkedAtomics.sites" t) ("GeneralMemory.Order.height" ("GeneralAtomics.program" "LinkedAtomics.sites" t) g)
+-- it rests on 391 other items; items that took an answer from native code: 150; axioms: none
+"LinkedAtomics.winner" : (t : "GeneralAtomics.Trace" "LinkedAtomics.sites") → (g : "GeneralMemory.Relations.Arm" ("GeneralAtomics.program" "LinkedAtomics.sites" t)) → (seed : "Prim.Native.Nat.ℕ") → (c : "GeneralAtomics.Contest" "LinkedAtomics.sites" t seed) → (i : "Prim.Native.Nat.ℕ") → "GeneralAtomics.Attempt" "LinkedAtomics.sites" t seed i → "GeneralAtomics.Result" "LinkedAtomics.sites" t "LinkedAtomics.checked" g seed c
+-- it rests on 433 other items; items that took an answer from native code: 174; axioms: none
+PASS both kernels 3 axiom-free roots 33ad55ee3e85954678dab5169853b6dcbc9d136be1f3511d661a4e43b266e4c0
+PASS rejected rt_atomic_load 53 0x8000
+PASS rejected rt_atomic_load 39 0x8000
+PASS rejected rt_atomic_load 51 0x8000
+PASS rejected rt_atomic_load 49 0x8000
+PASS rejected rt_atomic_store 53 0x8000
+PASS rejected rt_atomic_store 40 0x8000
+PASS rejected rt_atomic_store 51 0x8000
+PASS rejected rt_atomic_store 49 0x8000
+PASS rejected __aarch64_cas1_acq_rel 4 0x400000
+PASS rejected __aarch64_cas2_acq_rel 4 0x400000
+PASS rejected __aarch64_cas4_acq_rel 4 0x400000
+PASS rejected __aarch64_cas8_acq_rel 4 0x400000
+PASS rejected __aarch64_cas8_acq_rel 2 0x400
+PASS rejected __aarch64_cas8_acq_rel 3 0x20
+PASS rejected rt_atomic_cas 60 0x1
+PASS rejected rt_atomic_cas 59 0x20
+PASS 16 instruction mutations
+INPUT /tmp/atomics-iuwerl_q/dynamic
+ELF 5a024f130d99075f86acc1b943a969af3ca6703c9caae29f3f7f4c75745a6f20 /tmp/atomics-iuwerl_q/1/image 8 payload sites
+  load 1B pc=0x1354 word=0x08dffe73
+  load 2B pc=0x131c word=0x48dffe73
+  load 4B pc=0x134c word=0x88dffe73
+  load 8B pc=0x1344 word=0xc8dffe73
+  add 1B pc=0x2ec0 word=0x38e00020
+  add 2B pc=0x2ef0 word=0x78e00020
+  add 4B pc=0x2f20 word=0xb8e00020
+  add 8B pc=0x2f50 word=0xf8e00020
+"LinkedAtomics.checked" : "GeneralAtomics.CheckedAll" "LinkedAtomics.sites"
+-- it rests on 90 other items; items that took an answer from native code: 47; axioms: none
+"LinkedAtomics.serial" : (t : "GeneralAtomics.Trace" "LinkedAtomics.sites") → (g : "GeneralMemory.Relations.Arm" ("GeneralAtomics.program" "LinkedAtomics.sites" t)) → "GeneralMemory.Serial" ("GeneralAtomics.program" "LinkedAtomics.sites" t) ("GeneralMemory.Order.height" ("GeneralAtomics.program" "LinkedAtomics.sites" t) g)
+-- it rests on 374 other items; items that took an answer from native code: 137; axioms: none
+"LinkedAtomics.total" : (t : "GeneralAtomics.Trace" "LinkedAtomics.sites") → "GeneralMemory.Relations.Arm" ("GeneralAtomics.program" "LinkedAtomics.sites" t) → (n : "Prim.Native.Nat.ℕ") → (f : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → "GeneralAtomics.Chain" "LinkedAtomics.sites" t n f → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (("GeneralAtomics.program" "LinkedAtomics.sites" t).stored (f n)) n
+-- it rests on 1465 other items; items that took an answer from native code: 212; axioms: none
+"LinkedAtomics.old" : (t : "GeneralAtomics.Trace" "LinkedAtomics.sites") → "GeneralMemory.Relations.Arm" ("GeneralAtomics.program" "LinkedAtomics.sites" t) → (n : "Prim.Native.Nat.ℕ") → (f : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → "GeneralAtomics.Chain" "LinkedAtomics.sites" t n f → (i : "Prim.Native.Nat.ℕ") → "Prim.Native.Nat.◌<◌" i n → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (t.old (f ("Prim.Native.Nat.suc" i))) i
+-- it rests on 1468 other items; items that took an answer from native code: 214; axioms: none
+PASS both kernels 4 axiom-free roots d642e055adf450954acbe8ac5da346d15c57e934bad50e9f6340ffc22ac2cbf8
+PASS rejected rt_atomic_load 53 0x8000
+PASS rejected rt_atomic_load 39 0x8000
+PASS rejected rt_atomic_load 51 0x8000
+PASS rejected rt_atomic_load 49 0x8000
+PASS rejected __aarch64_ldadd1_acq_rel 4 0x800000
+PASS rejected __aarch64_ldadd2_acq_rel 4 0x800000
+PASS rejected __aarch64_ldadd4_acq_rel 4 0x800000
+PASS rejected __aarch64_ldadd8_acq_rel 4 0x800000
+PASS rejected __aarch64_ldadd8_acq_rel 2 0x400
+PASS rejected __aarch64_ldadd8_acq_rel 3 0x20
+PASS rejected rt_atomic_fetch_add 55 0x1
+PASS rejected rt_atomic_fetch_add 54 0x20
+PASS 12 instruction mutations

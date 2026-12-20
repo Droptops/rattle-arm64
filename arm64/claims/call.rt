@@ -1,0 +1,4 @@
+fn answer() -> u8 { 42 }
+fn main() -> u8 ensures { result ≡ 42 } {
+    if false { 13 } else { answer() }
+}

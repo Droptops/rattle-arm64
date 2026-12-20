@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Closed, single-threaded executable with no I/O except Linux exit. The
+-- observable behavior here is just termination and its byte status. The
+-- machine is deterministic and takes an instruction at each active tick.
+-- A run in the upstream semantics is witnessed, not postulated.
+from Prim.Native.Nat use ℕ
+from RattleReference.Encoding.BuiltIn use Definition
+use RattleArmProof.Direct as Direct
+use RattleArmProof.Machine as Arm
+from RattleArmProof.Verdict use Certificate, trace
+from std.List use List
+from std.Path use subst, sym, ◌≡◌
+
+pub record Refines (source image : List ℕ) (status : ℕ) : Type 0 where
+  pub base : Certificate source image status
+  pub possible : Arm.Run base.words
+  pub terminates_safely : (r : Arm.Run base.words) → Arm.Outcome base.words r status
+  pub matching_run : (r : Arm.Run base.words) (t u : ℕ)
+      → r.state t ≡ Arm.stopped u
+      → (u ≡ status) × Direct.Succeeds base.defs base.entry u
+
+pub refine : {source image : List ℕ} {status : ℕ} (c : Certificate source image status)
+    → Direct.Succeeds c.defs c.entry status
+    → Refines source image status
+refine c ends = record {
+  base = c;
+  possible = Arm.exists_run c.words;
+  terminates_safely = λ r. Arm.all_runs r (trace c);
+  matching_run = λ r t u seen.
+      let same = Arm.unique_exit r (Arm.all_runs r (trace c)) t u seen in
+      (same, subst (Direct.Succeeds c.defs c.entry) (sym same) ends);
+}
+
+-- The visible statement pins which verification predicate the proof uses.
+-- Direct and Separation both expand to upstream IsVerified.
+pub record Whole (source image : List ℕ) (status : ℕ)
+    (Verified : List Definition → ℕ → ℕ → Type 0) : Type 0 where
+  pub runs : Refines source image status
+  pub verified : Verified runs.base.defs runs.base.entry status
+
+pub combine : {source image : List ℕ} {status : ℕ}
+    (Verified : List Definition → ℕ → ℕ → Type 0)
+    (c : Certificate source image status)
+    → Direct.Succeeds c.defs c.entry status
+    → Verified c.defs c.entry status
+    → Whole source image status Verified
+unfolding refine
+combine verified c ends valid = record { runs = refine c ends; verified = valid }

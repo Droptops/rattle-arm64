@@ -1,0 +1,346 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Concrete register and instruction semantics for the stackless writer loop.
+-- Addresses in registers are bytes. PC and branch displacements are words
+-- relative to entry. The last word is read as data, never as an instruction.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from native.List use get_or, length, set
+from native.Nat use mod-eq_of_lt, add-mod_right
+from std.Bool use Bool, cond, ◌||◌, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ap, ◌∙◌, ◌≡◌
+
+abbrev pub code : ℕ → List ℕ
+code n = [
+  0xd2800000, 0xd2820001, 0xd2800062, 0xd2800443, 0x92800004, 0xd2800005,
+  0xd2801bc8, 0xd4000001, 0xb7f802c0, 0xaa0003e6, 0x18000487, 0x5281e000,
+  0x72a000a0, 0xd2800001, 0xd2800002, 0xd2800003, 0xd2800004, 0xd2801b88,
+  0xd4000001, 0xb7f801a0, 0xd2800c48, 0xb4000200, 0x510004e7, 0x35fffe87,
+  0x88dffcc0, 0x35000120, 0xaa0603e0, 0xd2801001, 0xd4000001, 0x17fffffb,
+  0x52800020, 0x14000004, 0x52800040, 0x14000002, 0x52800540, 0xd2800bc8,
+  0xd4000001, 0x52800021, 0xb8e100c0, 0xaa0603e0, 0xd2801021, 0xd2800022,
+  0xd4000001, 0xd2800000, 0xd2800ba8, 0xd4000001, n ]
+
+abbrev pub limit : ℕ
+limit = 0x100000000
+
+abbrev pub sign : ℕ
+sign = 0x8000000000000000
+
+pub record CPU : Type 0 where
+  pub pc : ℕ
+  pub regs : List ℕ
+
+abbrev pub cpu : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → CPU
+cpu pc a b c d e f g h i = record { pc = pc; regs = [ a, b, c, d, e, f, g, h, i ] }
+
+abbrev reg : CPU → ℕ → ℕ
+reg c i = get_or c.regs i 0
+
+abbrev jump : CPU → ℕ → CPU
+jump c dest = record c { pc = dest }
+
+abbrev next : CPU → CPU
+next c = jump c (suc c.pc)
+
+abbrev put : CPU → ℕ → ℕ → CPU
+put c i v = record (next c) { regs = set c.regs i v }
+
+-- A Linux return resumes at the instruction after SVC, with X0 replaced.
+abbrev pub reply : CPU → ℕ → CPU
+reply c x = put c 0 x
+
+pub data Event : Type 0 where
+  fault : Event
+  local trap : CPU → Event
+  acquire : (address observed : ℕ) → CPU → Event
+  add : (address old new : ℕ) → CPU → Event
+
+-- Resolve the encoded signed displacement. A branch before entry faults.
+abbrev rel : CPU → ℕ → ℕ → Event
+rel c range displacement =
+    cond (ltb displacement (range / 2)) (local (jump c (c.pc + displacement)))
+      (cond (ltb c.pc (range - displacement)) fault
+        (local (jump c (c.pc - (range - displacement)))))
+
+abbrev movz : ℕ → Bool
+movz w = (eqb (w / 0x200000) (0xd2800000 / 0x200000)
+    || eqb (w / 0x200000) (0x52800000 / 0x200000)) && ltb (w % 32) 9
+
+-- Limit register variants to those present in this code. Read the actual
+-- immediate fields of MOVZ, B, CBZ/CBNZ, TBNZ and the positive LDR literal.
+abbrev decode : List ℕ → CPU → ℕ → ℕ → Event
+decode words c v w =
+    let branch = rel c 0x80000 (w / 32 % 0x80000) in
+    let off = w / 32 % 0x80000 in
+    cond (movz w) (local (put c (w % 32) (w / 32 % 65536)))
+    (cond (eqb w 0x92800004) (local (put c 4 0xffffffffffffffff))
+    (cond (eqb w 0x72a000a0) (local (put c 0 (0x50000 + reg c 0 % 65536)))
+    (cond (eqb w 0xaa0003e6) (local (put c 6 (reg c 0)))
+    (cond (eqb w 0xaa0603e0) (local (put c 0 (reg c 6)))
+    (cond (eqb w 0xd4000001) (trap c)
+    (cond (eqb (w / 0x80000) (0xb7f80000 / 0x80000) && eqb (w % 32) 0)
+      (cond (ltb (reg c 0) sign) (local (next c)) (rel c 0x4000 (w / 32 % 0x4000)))
+    (cond (eqb (w / 0x1000000) 0xb4 && eqb (w % 32) 0)
+      (cond (ltb 0 (reg c 0)) (local (next c)) branch)
+    (cond (eqb (w / 0x1000000) 0x35 && ltb (w % 32) 9)
+      (cond (ltb 0 (reg c (w % 32) % limit)) branch (local (next c)))
+    (cond (eqb (w / 0x4000000) 5) (rel c 0x4000000 (w % 0x4000000))
+    (cond (eqb (w / 0x1000000) 0x18 && eqb (w % 32) 7 && ltb off 0x40000
+          && ltb (c.pc + off) (length words))
+      (local (put c 7 (get_or words (c.pc + off) 0 % limit)))
+    (cond (eqb w 0x510004e7) (local (put c 7 ((reg c 7 + limit - 1) % limit)))
+    (cond (eqb w 0x88dffcc0) (acquire (reg c 6) (v % limit) (put c 0 (v % limit)))
+    (cond (eqb w 0xb8e100c0)
+      (add (reg c 6) (v % limit) ((v + reg c 1) % limit) (put c 0 (v % limit)))
+      fault)))))))))))))
+
+abbrev pub step : List ℕ → CPU → ℕ → Event
+step words c v = cond (ltb c.pc 46)
+    (decode words c v (get_or words c.pc 0)) fault
+
+-- Exactly the given number of instructions. A syscall or memory event
+-- before the last instruction cannot be hidden inside a block.
+abbrev pub run : List ℕ → CPU → ℕ → ℕ → Event
+run _ c zero _ = local c
+run words c (suc zero) v = step words c v
+run words c (suc (suc k)) v = elim (step words c v) [
+  | local after ↦ run words after (suc k) v
+  | _ ↦ fault
+]
+
+-- Concrete register files at the block boundaries. In every syscall state
+-- X8 holds the Linux number and X0..X5 retain all six actual arguments.
+abbrev pub mapping : ℕ → ℕ → CPU
+mapping a b = cpu 7 0 4096 3 34 0xffffffffffffffff 0 a b 222
+
+abbrev pub mapped : ℕ → ℕ → ℕ → CPU
+mapped p a b = cpu 9 p 4096 3 34 0xffffffffffffffff 0 a b 222
+
+abbrev pub fork : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → CPU
+fork p k a b c d e x = cpu 11 a b c d e 0 p k x
+
+abbrev pub cloning : ℕ → ℕ → CPU
+cloning p k = cpu 18 0x50f00 0 0 0 0 0 p k 220
+
+abbrev pub from_clone : ℕ → ℕ → ℕ → CPU
+from_clone p k t = cpu 20 t 0 0 0 0 0 p k 220
+
+abbrev pub frame : ℕ → ℕ → ℕ → ℕ → ℕ → CPU
+frame pc p k a b = cpu pc a b 0 0 0 0 p k 98
+
+abbrev pub waiting : ℕ → CPU
+waiting p = frame 28 p 0 p 128
+
+abbrev pub waking : ℕ → ℕ → CPU
+waking p k = cpu 42 p 129 1 0 0 0 p k 98
+
+abbrev pub retire : ℕ → ℕ → CPU
+retire p k = cpu 45 0 129 1 0 0 0 p k 93
+
+abbrev pub Failure : ℕ → Type 0
+Failure e = (0 < e) × (e ≤ 4095)
+
+abbrev pub error : ℕ → ℕ
+error e = 0x10000000000000000 - e
+
+abbrev pub positive : ℕ → Type 0
+positive t = (0 < t) × (t < 0x80000000)
+
+mod _ (n : ℕ) where
+  -- The count literal is fetched through the encoded PC-relative LDR.
+  -- The initial X6 and X7 values may be arbitrary.
+  map_ok : (p a b : ℕ) → p < sign
+      → step (code n) (reply (mapping a b) p) 0 ≡ local (mapped p a b)
+  map_ok p a b lo =
+      ap (λ q. cond q (local (mapped p a b))
+          (local (jump (mapped p a b) 30))) ((ltb-eq-true_iff p sign).1 lo)
+
+  map_fail : (e a b : ℕ) → Failure e
+      → step (code n) (reply (mapping a b) (error e)) 0
+        ≡ local (jump (mapped (error e) a b) 30)
+  map_fail e a b (_, hi) =
+      ap (λ q. cond q (local (mapped (error e) a b))
+          (local (jump (mapped (error e) a b) 30)))
+        ((ltb-eq-false_iff (error e) sign).1 (omega only hi))
+
+  literal : (p a b : ℕ) → n < limit
+      → run (code n) (mapped p a b) 2 0
+        ≡ local (fork p n p 4096 3 34 0xffffffffffffffff 222)
+  literal p a b small =
+      ap (λ k. local (fork p k p 4096 3 34 0xffffffffffffffff 222)) (mod-eq_of_lt small)
+
+  clone_ok : (p k t : ℕ) → t < sign
+      → step (code n) (reply (cloning p k) t) 0 ≡ local (from_clone p k t)
+  clone_ok p k t lo =
+      ap (λ q. cond q (local (from_clone p k t)) (local (jump (from_clone p k t) 32)))
+        ((ltb-eq-true_iff t sign).1 lo)
+
+  clone_fail : (p k e : ℕ) → Failure e
+      → step (code n) (reply (cloning p k) (error e)) 0
+        ≡ local (jump (from_clone p k (error e)) 32)
+  clone_fail p k e (_, hi) =
+      ap (λ q. cond q (local (from_clone p k (error e)))
+          (local (jump (from_clone p k (error e)) 32)))
+        ((ltb-eq-false_iff (error e) sign).1 (omega only hi))
+
+  parent : (p k t : ℕ) → positive t
+      → run (code n) (from_clone p k t) 2 0 ≡ local (frame 22 p k t 0)
+  parent p k t (lo, _) =
+      ap (λ q. cond q (local (frame 22 p k t 0)) (local (frame 37 p k t 0)))
+        ((ltb-eq-true_iff 0 t).1 lo)
+
+  -- Subtraction is performed modulo 2^32. For the ith successful clone
+  -- the pre-decrement count is n-i > 0, even when n = 2^32-1.
+  decrement : (i : ℕ) → i < n → n < limit
+      → ((n - i + limit - 1) % limit) ≡ n - suc i
+  decrement i lt small =
+      let same : n - i + limit - 1 ≡ n - suc i + limit = omega only lt in
+      ap (λ a. a % limit) same ∙ add-mod_right (n - suc i) limit
+        ∙ mod-eq_of_lt (omega only small)
+
+  repeat_test : (i : ℕ) → n < limit
+      → ltb 0 ((n - suc i) % limit) ≡ ltb (suc i) n
+  repeat_test i small =
+      let same : (n - suc i) % limit ≡ n - suc i = mod-eq_of_lt (omega only small) in
+      ap (ltb 0) same ∙ grind_qf
+
+  countdown : (p t i : ℕ) → i < n → n < limit
+      → step (code n) (frame 22 p (n - i) t 0) 0 ≡ local (frame 23 p (n - suc i) t 0)
+  countdown p t i lt small = ap (λ k. local (frame 23 p k t 0)) (decrement i lt small)
+
+  repeat_loop : (p t i : ℕ) → suc i < n → n < limit
+      → step (code n) (frame 23 p (n - suc i) t 0) 0
+        ≡ local (fork p (n - suc i) t 0 0 0 0 98)
+  repeat_loop p t i lt small =
+      ap (λ q. cond q (local (fork p (n - suc i) t 0 0 0 0 98))
+          (local (frame 24 p (n - suc i) t 0)))
+        (repeat_test i small ∙ (ltb-eq-true_iff (suc i) n).1 lt)
+
+  finish_loop : (p t i : ℕ) → suc i ≡ n
+      → step (code n) (frame 23 p (n - suc i) t 0) 0 ≡ local (frame 24 p 0 t 0)
+  finish_loop p t i eq =
+      let k : n - suc i ≡ 0 = omega only eq in
+      ap (λ j. step (code n) (frame 23 p j t 0) 0) k
+
+  read : (p a b seen : ℕ) → seen ≤ n → n < limit
+      → step (code n) (frame 24 p 0 a b) seen ≡ acquire p seen (frame 25 p 0 seen b)
+  read p a b seen le small =
+      ap (λ v. acquire p v (frame 25 p 0 v b))
+        (mod-eq_of_lt (omega only (le, small)))
+
+  branch : (p b seen : ℕ) → seen ≤ n → n < limit
+      → step (code n) (frame 25 p 0 seen b) 0
+        ≡ cond (ltb 0 seen) (local (frame 34 p 0 seen b)) (local (frame 26 p 0 seen b))
+  branch p b seen le small =
+      ap (λ v. cond (ltb 0 v) (local (frame 34 p 0 seen b)) (local (frame 26 p 0 seen b)))
+        (mod-eq_of_lt (omega only (le, small)))
+
+  -- Modulo addition agrees with the pool's mathematical increment. Each
+  -- child receives the previous coherence head in its dead W0 register.
+  increment : (p k old : ℕ) → old < n → n < limit
+      → run (code n) (frame 37 p k 0 0) 2 old
+        ≡ add p old (suc old) (frame 39 p k old 1)
+  increment p k old lt small =
+      let previous : old % limit ≡ old = mod-eq_of_lt (omega only (lt, small)) in
+      let raised : (old + 1) % limit ≡ suc old =
+          mod-eq_of_lt (omega only (lt, small)) ∙ omega in
+      λ j. add p (previous j) (raised j) (frame 39 p k (previous j) 1)
+
+-- Each boundary ends at the exact PC and with a complete register file.
+-- trap c names the actual SVC instruction, before a supplied Linux reply.
+-- No facts about scheduling, page availability, or success of clone are
+-- inferred from this decoder. Those belong to the interleaving semantics.
+pub record Checked (n : ℕ) : Type 0 where
+  pub nonempty : 0 < n
+  pub width : n < limit
+  pub extent : length (code n) ≡ 47
+  pub constant : get_or (code n) 46 0 ≡ n
+  pub no_fallthrough : (c : CPU) → step (code n) (jump c 46) 0 ≡ fault
+  pub entry : (a b c d e f g h i : ℕ)
+      → run (code n) (cpu 0 a b c d e f g h i) 8 0 ≡ trap (mapping g h)
+  pub grant : (p a b : ℕ) → p < sign
+      → step (code n) (reply (mapping a b) p) 0 ≡ local (mapped p a b)
+  pub refused : (e a b : ℕ) → Failure e
+      → step (code n) (reply (mapping a b) (error e)) 0
+        ≡ local (jump (mapped (error e) a b) 30)
+  pub exit_one : (x a b : ℕ)
+      → run (code n) (jump (mapped x a b) 30) 4 0
+        ≡ trap (cpu 36 1 4096 3 34 0xffffffffffffffff 0 a b 94)
+  pub count : (p a b : ℕ)
+      → run (code n) (mapped p a b) 2 0
+        ≡ local (fork p n p 4096 3 34 0xffffffffffffffff 222)
+  pub clone : (p k a b c d e x : ℕ)
+      → run (code n) (fork p k a b c d e x) 8 0 ≡ trap (cloning p k)
+  pub denied : (p k e : ℕ) → Failure e
+      → step (code n) (reply (cloning p k) (error e)) 0
+        ≡ local (jump (from_clone p k (error e)) 32)
+  pub exit_two : (p k x : ℕ)
+      → run (code n) (jump (from_clone p k x) 32) 4 0
+        ≡ trap (cpu 36 2 0 0 0 0 0 p k 94)
+  pub created : (p k t : ℕ) → positive t
+      → step (code n) (reply (cloning p k) t) 0 ≡ local (from_clone p k t)
+  pub split_parent : (p k t : ℕ) → positive t
+      → run (code n) (from_clone p k t) 2 0 ≡ local (frame 22 p k t 0)
+  pub remaining : (p t i : ℕ) → i < n
+      → step (code n) (frame 22 p (n - i) t 0) 0
+        ≡ local (frame 23 p (n - suc i) t 0)
+  pub condition : (i : ℕ)
+      → ltb 0 ((n - suc i) % limit) ≡ ltb (suc i) n
+  pub again : (p t i : ℕ) → suc i < n
+      → step (code n) (frame 23 p (n - suc i) t 0) 0
+        ≡ local (fork p (n - suc i) t 0 0 0 0 98)
+  pub last : (p t i : ℕ) → suc i ≡ n
+      → step (code n) (frame 23 p (n - suc i) t 0) 0 ≡ local (frame 24 p 0 t 0)
+  pub load : (p a b seen : ℕ) → seen ≤ n
+      → step (code n) (frame 24 p 0 a b) seen ≡ acquire p seen (frame 25 p 0 seen b)
+  pub test : (p b seen : ℕ) → seen ≤ n
+      → step (code n) (frame 25 p 0 seen b) 0
+        ≡ cond (ltb 0 seen) (local (frame 34 p 0 seen b)) (local (frame 26 p 0 seen b))
+  pub wait : (p b : ℕ)
+      → run (code n) (frame 26 p 0 0 b) 3 0 ≡ trap (waiting p)
+  pub retry : (p x : ℕ)
+      → step (code n) (reply (waiting p) x) 0 ≡ local (frame 24 p 0 x 128)
+  pub won : (p seen b : ℕ)
+      → run (code n) (frame 34 p 0 seen b) 3 0 ≡ trap (cpu 36 42 b 0 0 0 0 p 0 94)
+  pub split_child : (p k : ℕ)
+      → run (code n) (reply (cloning p k) 0) 3 0 ≡ local (frame 37 p k 0 0)
+  pub increment : (p k old : ℕ) → old < n
+      → run (code n) (frame 37 p k 0 0) 2 old
+        ≡ add p old (suc old) (frame 39 p k old 1)
+  pub wake : (p k old : ℕ)
+      → run (code n) (frame 39 p k old 1) 4 0 ≡ trap (waking p k)
+  pub leave : (p k x : ℕ)
+      → run (code n) (reply (waking p k) x) 3 0 ≡ trap (retire p k)
+
+pub checked : (n : ℕ) → 0 < n → n < limit → Checked n
+checked n pos small = record {
+  nonempty = pos;
+  width = small;
+  extent = refl;
+  constant = refl;
+  no_fallthrough = λ _. refl;
+  entry = λ _ _ _ _ _ _ _ _ _. refl;
+  grant = map_ok n;
+  refused = map_fail n;
+  exit_one = λ _ _ _. refl;
+  count = λ p a b. literal n p a b small;
+  clone = λ _ _ _ _ _ _ _ _. refl;
+  denied = clone_fail n;
+  exit_two = λ _ _ _. refl;
+  created = λ p k t (_, hi). clone_ok n p k t (omega only hi);
+  split_parent = parent n;
+  remaining = λ p t i lt. countdown n p t i lt small;
+  condition = λ i. repeat_test n i small;
+  again = λ p t i lt. repeat_loop n p t i lt small;
+  last = finish_loop n;
+  load = λ p a b seen le. read n p a b seen le small;
+  test = λ p b seen le. branch n p b seen le small;
+  wait = λ _ _. refl;
+  retry = λ _ _. refl;
+  won = λ _ _ _. refl;
+  split_child = λ _ _. refl;
+  increment = λ p k old lt. increment n p k old lt small;
+  wake = λ _ _ _. refl;
+  leave = λ _ _ _. refl;
+}

@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Execute a finite prefix using read-from choices and modulo updates.
+-- The remaining suffix uses the scheduler's unbounded visibility model.
+-- Cover relates event ranks and indices only, never the values returned.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌%◌, ◌<◌
+use ManyArm.Machine as M
+use ManyArm.Schedule as S
+use ManyCoherence as Q
+use ManyCoherence.Cat as C
+use ManyCoherence.Relations as R
+use ManyCoherence.Controls as E
+use RattleManyFair.Observation as O
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Cursor : Type 0 where
+  pub cpu : M.State
+  pub loads : ℕ
+
+abbrev pub start : Cursor
+start = record { cpu = M.initial; loads = 0 }
+
+abbrev pub put : M.State → ℕ → Cursor
+put s i = record { cpu = s; loads = i }
+
+-- Only LDAR and LDADDAL consume events from the Arm application graph.
+-- The kernel's futex comparison stays in the Linux transition model.
+pub data Event : Type 0 where
+  other fetch read : Event
+
+abbrev event : M.PC → M.Pool → M.Action → Event
+event (M.stopped _) _ _ = other
+event (M.poll M.load) _ (M.issue M.parent) = read
+event _ p (M.issue M.add) = cond (ltb p.word p.made) fetch other
+event _ _ _ = other
+
+abbrev pub select : Bool → Cursor → M.Action → Event
+select false _ _ = other
+select true c a = event c.cpu.pc c.cpu.pool a
+
+abbrev pub Cover : C.Trace → Cursor → Event → Type 0
+Cover _ _ other = Unit
+Cover g c fetch = c.cpu.pool.word < g.writers
+Cover g c read = (c.loads < g.loads) × (g.selected c.loads ≡ c.cpu.pool.seen)
+
+abbrev pub bumped : C.Trace → M.Pool → M.Pool
+bumped g p = record p { word = (C.old g p.word + 1) % C.width }
+
+abbrev pub branch : ℕ → M.PC
+branch v = cond (M.nonzero v) (M.finish 42) (M.poll M.compare)
+
+abbrev pub run : ℕ → O.Outcome → C.Trace → Cursor → M.Action → Event → Cursor
+run n o _ c a other = put (M.step n o c.cpu a) c.loads
+run _ _ g c _ fetch = put (M.at c.cpu.pc c.cpu.calls (bumped g c.cpu.pool)) c.loads
+run _ _ g c _ read = put (M.at (branch (C.seen g c.loads)) c.cpu.calls c.cpu.pool) (suc c.loads)
+
+mod _ (n : ℕ) (o : O.Outcome) (g : C.Trace)
+    (pos : 0 < n) (shape : R.Shape n g) (ax : R.Axioms g) where
+  abbrev counter : Q.Counter n g
+  counter = Q.from_fragment n g pos shape ax
+
+  pub update : (p : M.Pool) → p.word < g.writers → bumped g p ≡ M.inc p
+  update p writer =
+      ap (λ v. record p { word = v }) (sym (shape.update p.word writer)
+        ∙ counter.content (suc p.word) writer)
+
+  pub reading : (p : M.Pool) (i : ℕ) → i < g.loads → g.selected i ≡ p.seen
+      → C.seen g i ≡ p.seen
+  reading p i valid eq = counter.content (g.selected i) (shape.selected_in i valid) ∙ eq
+
+  mod _ (pc : M.PC) (j : ℕ) (p : M.Pool) (i : ℕ) where
+    abbrev c : Cursor
+    c = put (M.at pc j p) i
+
+    abbrev Matches : M.Action → Event → Type 0
+    Matches a k = Cover g c k → (run n o g c a k).cpu ≡ M.step n o c.cpu a
+
+    write : M.live pc ≡ true → Matches (M.issue M.add) (cond (ltb p.word p.made) fetch other)
+    write live = go (ltb p.word p.made) refl
+      where
+        go : (b : Bool) → ltb p.word p.made ≡ b → Matches (M.issue M.add) (cond b fetch other)
+        go false _ _ = refl
+        go true ok writer =
+            ap (M.at pc j) (update p writer)
+              ∙ sym ((counter.commit p writer).3 pc j o live ((ltb-eq-true_iff _ _).0 ok))
+
+  check : (pc : M.PC) (j : ℕ) (p : M.Pool) (i : ℕ) (a : M.Action)
+      → Matches pc j p i a (event pc p a)
+  check (M.stopped _) _ _ _ _ = λ _. refl
+  check (M.poll M.load) j p i (M.issue M.parent) = λ (bound, same).
+      ap (λ v. M.at (branch v) j p) (reading p i bound same)
+  check M.entry j p i (M.issue M.add) = write M.entry j p i refl
+  check M.fork j p i (M.issue M.add) = write M.fork j p i refl
+  check (M.poll M.load) j p i (M.issue M.add) = write (M.poll M.load) j p i refl
+  check (M.poll M.compare) j p i (M.issue M.add) = write (M.poll M.compare) j p i refl
+  check (M.poll M.parked) j p i (M.issue M.add) = write (M.poll M.parked) j p i refl
+  check (M.finish rc) j p i (M.issue M.add) = write (M.finish rc) j p i refl
+  check _ _ _ _ _ = λ _. refl
+
+  pub same_step : (within : Bool) (c : Cursor) (a : M.Action) → Cover g c (select within c a)
+      → (run n o g c a (select within c a)).cpu ≡ M.step n o c.cpu a
+  same_step false _ _ _ = refl
+  same_step true c a valid = check c.cpu.pc c.cpu.calls c.cpu.pool c.loads a valid
+
+pub record Input (n : ℕ) : Type 0 where
+  pub schedule : S.Run
+  pub cutoff : ℕ
+  pub graph : C.Trace
+  pub shape : R.Shape n graph
+  pub requirements : R.Axioms graph
+
+mod _ (n : ℕ) (o : O.Outcome) (d : Input n) where
+  abbrev at : ℕ → Cursor
+  at zero = start
+  at (suc t) = run n o d.graph (at t) (d.schedule.choice t)
+      (select (ltb t d.cutoff) (at t) (d.schedule.choice t))
+
+  abbrev pub At : ℕ → Type 0
+  At t = Cover d.graph (at t) (select (ltb t d.cutoff) (at t) (d.schedule.choice t))
+
+  pub record Fits : Type 0 where
+    pub covers : (t : ℕ) → t < d.cutoff → At t
+    pub all_writes : (at d.cutoff).cpu.pool.word ≡ d.graph.writers
+    pub all_reads : (at d.cutoff).loads ≡ d.graph.loads
+
+  mod _ (ok : Fits) where
+    coverage : (t : ℕ) → At t
+    coverage t = go (ltb t d.cutoff) refl
+      where
+        go : (b : Bool) → ltb t d.cutoff ≡ b
+            → Cover d.graph (at t) (select b (at t) (d.schedule.choice t))
+        go true eq = subst (λ b. Cover d.graph (at t) (select b (at t) (d.schedule.choice t)))
+            eq (ok.covers t ((ltb-eq-true_iff _ _).0 eq))
+        go false _ = tt
+
+    pub agreement : 0 < n → (t : ℕ) → (at t).cpu ≡ S.state n o d.schedule t
+    agreement _ zero = refl
+    agreement pos (suc t) =
+        same_step n o d.graph pos d.shape d.requirements
+          (ltb t d.cutoff) (at t) (d.schedule.choice t) (coverage t)
+          ∙ ap (λ s. M.step n o s (d.schedule.choice t)) (agreement pos t)
+
+pub record Run (n : ℕ) (o : O.Outcome) : Type 0 where
+  pub input : Input n
+  pub fit : Fits n o input
+
+abbrev pub state : (n : ℕ) (o : O.Outcome) → Run n o → ℕ → M.State
+state n o r t = (at n o r.input t).cpu
+
+pub projects : (n : ℕ) (o : O.Outcome) (r : Run n o) → 0 < n
+    → (t : ℕ) → state n o r t ≡ S.state n o r.input.schedule t
+projects n o r = agreement n o r.input r.fit
+
+-- Every unannotated schedule embeds at cutoff 0. No finite graph
+-- requirement is imposed on infinite polling suffixes.
+abbrev none : ℕ → ℕ
+none _ = 0
+
+abbrev pub base : (n : ℕ) → n < C.width → S.Run → Input n
+base n small r = record {
+  schedule = r; cutoff = 0; graph = E.linear 0 0 none;
+  shape = E.shape 0 0 none (λ _ _. omega) (λ _ _ _ _. omega) n omega small;
+  requirements = E.relations 0 0 none (λ _ _. omega) (λ _ _ _ _. omega);
+}
+
+abbrev pub embed : (n : ℕ) (o : O.Outcome) → n < C.width → S.Run → Run n o
+embed n o small r = record {
+  input = base n small r;
+  fit = record { covers = λ _ bad. absurd (omega only bad); all_writes = refl; all_reads = refl };
+}

@@ -1,0 +1,130 @@
+-- SPDX-License-Identifier: Apache-2.0
+from GlibcJoin.Machine use CPU, store
+from GlibcJoin.Join use pd, tid, dest
+use GlibcJoin.Create as C
+use GlibcJoin.Loop as L
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+from native.Bool use eqb
+from std.Bool use cond
+
+-- At SYS_exit the joiner regains control, with memory from the worker.
+abbrev pub shared : L.Slot → ℕ → ℕ → CPU
+shared slot arg answer = record (C.waiting arg (L.pointer slot)) {
+  ram = (C.leave (L.pointer slot) arg answer).ram;
+}
+
+abbrev Published : CPU → ℕ → Type 0
+Published c a = (c.ram (pd + 1064) ≡ a) × (c.ram (pd + 264) ≡ 16)
+
+mod _ (slot : L.Slot) (arg a : ℕ) where
+  pub waiting : L.Pending slot (C.waiting arg (L.pointer slot))
+  waiting = (refl, refl, refl, refl, refl)
+
+  pub published : L.Pending slot (shared slot arg a) × Published (shared slot arg a) a
+  published = ((refl, refl, refl, refl, refl), (refl, refl))
+
+preserve : (slot : L.Slot) (c : CPU) (e : L.Reply)
+    → let next = L.retry (L.mask slot c) (L.code e) in
+      (next.ram (pd + 1064) ≡ c.ram (pd + 1064)) × (next.ram (pd + 264) ≡ c.ram (pd + 264))
+preserve _ _ L.wake = (refl, refl)
+preserve _ _ L.mismatch = (refl, refl)
+preserve _ _ L.interrupt = (refl, refl)
+
+keeps : (slot : L.Slot) (c : CPU) (a : ℕ) (e : L.Reply) → L.Pending slot c
+    → Published c a → Published (L.retry c (L.code e)) a
+keeps slot c a e h value =
+    let facts = preserve slot c e in
+    subst (λ q. Published (L.retry q (L.code e)) a) (sym (L.same slot c h))
+      (facts.0 ∙ value.0, facts.1 ∙ value.1)
+
+retained : (slot : L.Slot) (c : CPU) (a : ℕ) (es : List L.Reply)
+    → L.Pending slot c → Published c a → Published (L.repeat c es) a
+retained _ _ _ [] _ value = value
+retained slot c a (e ∷ rest) pending value =
+    retained slot (L.retry c (L.code e)) a rest
+      (L.retrying slot c pending e).0 (keeps slot c a e pending value)
+
+unchanged : (c : CPU) (addr v : ℕ) → c.ram addr ≡ v → store c addr v ≡ c
+unchanged c addr v eq =
+    let same : (i : ℕ) → cond (eqb addr i) v (c.ram i) ≡ c.ram i =
+          λ i. grind_qf in
+    λ j. record c { ram = λ i. same i j }
+
+-- The kernel changes ONLY the clear_child_tid cell at this point.
+abbrev pub complete : CPU → L.Reply → CPU
+complete c final = L.retry (store c tid 0) (L.code final)
+
+cleared : (c : CPU) (a : ℕ) → Published c a → L.cleared c a ≡ store c tid 0
+cleared c a p = ap (λ v. store v tid 0)
+    (ap (λ v. store v (pd + 264) 16) (unchanged c (pd + 1064) a p.0)
+      ∙ unchanged c (pd + 264) 16 p.1)
+
+abbrev pub Result : L.Slot → ℕ → ℕ → List L.Reply → L.Reply → Type 0
+Result slot arg a es final =
+    let c = L.repeat (shared slot arg a) es in
+    L.Returned (L.expected slot a) (L.off ∷ c.atomic) (complete c final)
+
+pub joins : (slot : L.Slot) (arg a : ℕ) (es : List L.Reply) (final : L.Reply)
+    → Result slot arg a es final
+joins slot arg a es final =
+    let c = shared slot arg a in
+    let p = published slot arg a in
+    let s = L.repeat c es in
+    let h = L.repeated slot c es p.0 in
+    let eq = cleared s a (retained slot c a es p.0 p.1) in
+    subst (λ q. L.Returned (L.expected slot a) (L.off ∷ s.atomic) (L.retry q (L.code final)))
+      eq (L.returns slot s h a final)
+
+abbrev pub job_wait : ℕ → CPU
+job_wait v = record (C.waiting (dest - 32) 0) {
+    ram = (C.leave_job (dest - 32) v).ram;
+}
+
+abbrev pub job_state : ℕ → List L.Reply → L.Reply → CPU
+job_state v es last = complete (L.repeat (job_wait v) es) last
+
+abbrev job_value : CPU → ℕ
+job_value c = c.ram (dest - 8)
+
+holds : (v : ℕ) → L.Pending L.skip (job_wait v) × Published (job_wait v) 0
+holds v = ((refl, refl, refl, refl, refl), (refl, refl))
+
+pub job_completed : (v : ℕ) (es : List L.Reply) (last : L.Reply)
+    → L.Returned 31337 (L.off ∷ (L.repeat (job_wait v) es).atomic) (job_state v es last)
+job_completed v es last =
+    let c = job_wait v in
+    let p = holds v in
+    let s = L.repeat c es in
+    let h = L.repeated L.skip c es p.0 in
+    let eq = cleared s 0 (retained L.skip c 0 es p.0 p.1) in
+    subst (λ q. L.Returned 31337 (L.off ∷ s.atomic) (L.retry q (L.code last)))
+      eq (L.returns L.skip s h 0 last)
+
+-- A trial can either return to futex or see the zeroed TID and leave.
+-- In both cases the worker's result cell is unchanged.
+single : (c : CPU) (e : L.Reply)
+    → (job_value (L.retry (L.mask L.skip c) (L.code e)) ≡ job_value c)
+      × (job_value (L.finish (L.mask L.skip c) 0 e) ≡ job_value c)
+single c L.wake = (refl, refl)
+single c L.interrupt = (refl, refl)
+single c L.mismatch = (refl, refl)
+
+keep : (c : CPU) (es : List L.Reply) (last : L.Reply)
+    → L.Pending L.skip c → job_value (L.finish (L.repeat c es) 0 last) ≡ job_value c
+keep c [] last h =
+    ap (λ q. job_value (L.finish q 0 last)) (L.same L.skip c h) ∙ (single c last).1
+keep c (e ∷ rest) last h =
+    keep (L.retry c (L.code e)) rest last (L.retrying L.skip c h e).0
+      ∙ ap (λ q. job_value (L.retry q (L.code e))) (L.same L.skip c h)
+      ∙ (single c e).0
+
+pub job : (v : ℕ) (es : List L.Reply) (last : L.Reply)
+    → (job_state v es last).ram (dest - 8) ≡ v
+job v es last =
+    let c = job_wait v in
+    let s = L.repeat c es in
+    let p = holds v in
+    let eq = cleared s 0 (retained L.skip c 0 es p.0 p.1) in
+    ap (λ q. job_value (L.retry q (L.code last))) (sym eq) ∙ keep c es last p.0

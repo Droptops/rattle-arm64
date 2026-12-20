@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One linearization point per memory instruction. A read-modify-write
+-- uses its write event as representative and reads its strict predecessor.
+pub mod Relations
+pub mod Order
+pub mod Laws
+pub mod Example
+pub mod Witness
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool, false, true, cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from GeneralMemory.Relations use Program, Arm, R, W, Mem, Read, Write, Rmw, Po, Co, Fr,
+    Covered, Strong, covers, slot, Separated, barriers
+from GeneralMemory.Order use rep, rep_slot, rep_active, rep_write, finish_read, increase,
+    height, Before, Total, total
+from GeneralMemory.Laws use split, internal_rf, internal_co, internal_fr, no_gap
+
+-- A strict total order on slots, respecting each thread's memory
+-- program order and agreement with co. Every read returns the value
+-- of the most recent preceding write to that address.
+pub record Serial (p : Program) (h : ℕ → ℕ) : Type 0 where
+  pub order : Total h
+  pub program : (i j : ℕ) → Mem p i → Mem p j → Po p i j → Before h i j
+  pub coherence : (i j : ℕ) → Co p i j → Before h i j
+  pub source : (i : ℕ) → Read p i → Write p (p.src i)
+  pub location : (i : ℕ) → Read p i → p.loc (p.src i) ≡ p.loc i
+  pub value : (i : ℕ) → Read p i → p.observed i ≡ p.stored (p.src i)
+  pub prior : (i : ℕ) → Read p i → Before h (p.src i) i
+  pub latest : (i k : ℕ) → Read p i → Write p k → p.loc k ≡ p.loc i
+      → Before h k i → (k ≡ p.src i) ⊎ Before h k (p.src i)
+  pub immediate : (i : ℕ) → Rmw p i → Co p (p.src i) i
+      × ((k : ℕ) → Co p (p.src i) k → Co p k i → ⊥)
+
+mod _ (p : Program) (g : Arm p) (covered : Covered p) where
+  abbrev earlier : ℕ → ℕ → Type 0
+  earlier = Before (height p g)
+
+  program : (i j : ℕ) → Mem p i → Mem p j → Po p i j → earlier i j
+  program i j mi mj po =
+      let x = rep p i in
+      let y = rep p j in
+      let a = rep_active p i mi in
+      let b = rep_active p j mj in
+      let rel : Po p (slot x) (slot y) =
+            (ap p.owner (rep_slot p i) ∙ po.0 ∙ ap p.owner (sym (rep_slot p j)),
+             omega only (rep_slot p i, rep_slot p j, po.1)) in
+      inl (increase p g i j (valid i mi) (g.bob x y a b rel (covered x y a b rel)))
+    where
+      valid : (k : ℕ) → Mem p k → k < p.size
+      valid _ (inl r) = r.0
+      valid _ (inr w) = w.0
+
+  coherence : (i j : ℕ) → Co p i j → earlier i j
+  coherence i j edge = elim (split p i j) [
+    | inl same ↦ program i j (inr edge.0) (inr edge.1) (same, internal_co p g i j edge same)
+    | inr ext ↦
+        let ob = ap (λ x. g.ob x (rep p j)) (rep_write p i edge.0)
+              ∙ ap (g.ob (W i)) (rep_write p j edge.1)
+              ∙ g.coe_edge i j edge ext in
+        inl (increase p g i j edge.0.0 ob)
+  ]
+
+  prior : (i : ℕ) → Read p i → earlier (p.src i) i
+  prior i r =
+      let w = g.source i r in
+      elim (split p (p.src i) i) [
+        | inl same ↦ program (p.src i) i (inr w) (inl r) (same, internal_rf p g i r same)
+        | inr ext ↦
+            let ob = ap (λ x. g.ob x (rep p i)) (rep_write p (p.src i) w)
+                  ∙ finish_read p g (W (p.src i)) i r (g.rfe i r ext) in
+            inl (increase p g (p.src i) i w.0 ob)
+      ]
+
+  -- An RMW cannot be split by another write after its source.
+  -- If the two instructions coincide only a reflexive slot edge
+  -- would remain, which we deliberately do not demand.
+  rmw_after : (i k : ℕ) → Fr p i k → Write p i → (i ≡ k) ⊎ earlier i k
+  rmw_after i k f w =
+      let same = sym (g.location i f.0) ∙ f.1.2 in
+      let cases : (p.rank i < p.rank k) ⊎ (p.rank i ≡ p.rank k) ⊎ (p.rank k < p.rank i) =
+            omega in
+      elim cases [
+        | inl lt ↦ inr (coherence i k (w, f.1.1, same, lt))
+        | inr (inl eq) ↦ inl (g.unique i k w f.1.1 same eq)
+        | inr (inr lt) ↦ absurd (no_gap p g i k (f.0, w) f (f.1.1, w, sym same, lt))
+      ]
+
+  after : (i k : ℕ) → Fr p i k → (i ≡ k) ⊎ earlier i k
+  after i k f = elim (split p i k) [
+    | inl same ↦
+        let cases : (i ≡ k) ⊎ (i < k) = omega only (internal_fr p g i k f same) in
+        elim cases [
+          | inl eq ↦ inl eq
+          | inr lt ↦ inr (program i k (inl f.0) (inr f.1.1) (same, lt))
+        ]
+    | inr ext ↦ go (p.writes i) refl (g.fre i k f ext)
+  ]
+    where
+      go : (b : Bool) → p.writes i ≡ b → g.ob (R i) (W k) ≡ true → (i ≡ k) ⊎ earlier i k
+      go true eq _ = rmw_after i k f (f.0.0, eq)
+      go false eq edge = inr (inl (increase p g i k f.0.0
+          (ap (λ b. g.ob (cond b (W i) (R i)) (rep p k)) eq
+            ∙ ap (g.ob (R i)) (rep_write p k f.1.1) ∙ edge)))
+
+  latest : (i k : ℕ) → Read p i → Write p k → p.loc k ≡ p.loc i
+      → earlier k i → (k ≡ p.src i) ⊎ earlier k (p.src i)
+  latest i k r w loc prev =
+      let same = loc ∙ sym (g.location i r) in
+      let src = g.source i r in
+      let cases : (p.rank k < p.rank (p.src i)) ⊎ (p.rank k ≡ p.rank (p.src i))
+            ⊎ (p.rank (p.src i) < p.rank k) = omega in
+      elim cases [
+        | inl lt ↦ inr (coherence k (p.src i) (w, src, same, lt))
+        | inr (inl eq) ↦ inl (g.unique k (p.src i) w src same eq)
+        | inr (inr lt) ↦
+            let later = after i k (r, (src, w, sym same, lt)) in
+            elim later [
+              | inl eq ↦ absurd ((total (height p g)).strict k
+                  (subst (earlier k) eq prev))
+              | inr next ↦ absurd ((total (height p g)).strict k
+                  ((total (height p g)).trans k i k prev next))
+            ]
+      ]
+
+  pub linearize : Serial p (height p g)
+  linearize = record {
+      order = total (height p g); program = program; coherence = coherence;
+      source = g.source; location = g.location; value = g.value;
+      prior = prior; latest = latest; immediate = Laws.immediate p g;
+  }
+
+pub strong : (p : Program) (g : Arm p) → Strong p → Serial p (height p g)
+strong p g s = linearize p g (covers p s)
+
+-- This family has an arbitrary positive address count and an arbitrary
+-- number of RMWs following initialization.
+pub cyclic : (k steps : ℕ) (thread values : ℕ → ℕ) (pos : 0 < k)
+    → Serial (Witness.cyclic k steps thread values)
+        (height (Witness.cyclic k steps thread values) (Witness.allowed k steps thread values pos))
+cyclic k steps thread values pos = strong (Witness.cyclic k steps thread values)
+    (Witness.allowed k steps thread values pos) (Witness.policy k steps thread values)
+
+-- The plain store-buffering graph is admitted by the Arm fragment,
+-- yet no choice of a total-order key can make it serial.
+pub non_serial : (h : ℕ → ℕ) → Serial Example.sb h → ⊥
+non_serial h s =
+    let x = s.program 2 3 (inr (omega, refl)) (inl (omega, refl)) (refl, omega) in
+    let y = s.program 4 5 (inr (omega, refl)) (inl (omega, refl)) (refl, omega) in
+    let cx = s.coherence 0 2 ((omega, refl), (omega, refl), refl, omega) in
+    let cy = s.coherence 1 4 ((omega, refl), (omega, refl), refl, omega) in
+    let decide = s.order.compare 4 3 in
+    elim decide [
+      | inl early ↦
+          let stale = s.latest 3 4 (omega, refl) (omega, refl) refl early in
+          omega only (stale, cy)
+      | inr (inl eq) ↦ omega only eq
+      | inr (inr later) ↦
+          let before = s.order.trans 2 4 5 (s.order.trans 2 3 4 x later) y in
+          let stale = s.latest 5 2 (omega, refl) (omega, refl) refl before in
+          omega only (stale, cx)
+    ]
+
+pub fenced : (p : Program) (g : Arm p) → Separated p → Serial p (height p g)
+fenced p g f = linearize p g (barriers p f)

@@ -1,0 +1,129 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Like RattleStatements.Linking.Executable, connect the contracts example
+-- to the whole-program MIR checker by proving the exact lookup equation.
+from RattleManyMir.Program use a_byte, child, functions, parent, program_at
+from RattleManyMir.Guarantee use Result, executable_at, adequate_at
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleArmProof.Fair use source
+from RattleArmProof.Linux use defaults
+use RattleArmProof.Safety as Safety
+from RattleArmProof.Typed use headers, limits
+from RattleArmLinuxProof.Model use target, blank
+from RattleBehavior.Behavior use IsSafe
+from RattleContracts.Main {0} use guarantee_for
+from RattleDenotation.Platform use Event, calls_in, map_refused, spawn_refused
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Guarantee use Claim, IsCorrect, NoIo, main_call
+from RattleGuarantees.Proofs.Endings use bad_ending
+from RattleLanguage.Syntax use user_abort
+from RattleMachine.Machine use MayEnd, aborted, faulted, returned
+from RattleGuarantees.Typed use CrateHeaders, CrateIsTyped, ProgramIsTyped, next_crate, no_crates
+from RattleGuarantees.Verified use IsVerified
+from RattleLinux.SystemCalls use linux_calls
+from RattleReference.Encoding.BuiltIn use of_code
+from RattleSep.Proofs.Claim use Implies, IsAllowed, keeps_claim
+from RattleStatements.Linking.Executable {0, 0, 0} use same_lookup
+from RattleStatements.Linking.Launching {0} use no_loader
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, none-ne-some
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
+
+mod _ (n : ℕ) where
+  abbrev pub code_at : CrateCode
+  code_at = record { types = []; impls = []; functions = functions n; statics = []; thread_locals = [] }
+
+  abbrev declared : CrateHeaders
+  declared = record (headers [ of_code 2 (parent n), of_code 3 child ]) { type_kinds = [] }
+
+  abbrev pub linked_at : Program
+  linked_at = link target limits linux_calls [ code_at ]
+
+  pub same_at : program_at n ≡ linked_at
+  same_at i = record linked_at { functions = λ id. same_lookup code_at.functions id i }
+
+  abbrev pub claim_at : Claim {0, 0}
+  claim_at = record {
+    always = NoIo;
+    ensures = λ status _. Result (a_byte status);
+    may_panic = false;
+    total = none;
+    detaches = false;
+    limit = none;
+  }
+
+  silent : (trace : List Event) → IsAllowed (guarantee_for (executable_at n)) trace → [] ≡ calls_in trace
+  silent [] _ = refl
+  silent (map_refused _ ∷ trace) h = silent trace h
+  silent (spawn_refused _ ∷ trace) h = silent trace h
+  silent (_ ∷ _) h = let clash : false ≡ true = h.0 in absurd (cc only clash)
+
+-- Additional copies of the spawn and conditional typecheck to true.
+-- What remains for the upstream checker is exactly its preceding goal.
+pub crate_typed : (n : ℕ) → CrateIsTyped target limits (code_at n) (declared n)
+crate_typed zero = refl
+crate_typed (suc n) = crate_typed n
+
+mod _ (n : ℕ) where
+  pub typed_at : ProgramIsTyped target limits [] [ code_at n ]
+  typed_at = record {
+    each = next_crate (code_at n) (declared n) (crate_typed n) no_crates;
+    agree = refl;
+  }
+
+  implies : Implies (guarantee_for (executable_at n)) (claim_at n)
+  implies = record {
+    always = λ trace h. record { lower = silent n trace h };
+    returns = λ _ _ _ ok. elim ok.lower [
+      | inl e ↦ (1, omega, e, inl refl)
+      | inr (inl e) ↦ (2, omega, e, inr (inl refl))
+      | inr (inr e) ↦ (42, omega, e, inr (inr refl))
+    ];
+    exits = λ _ _ _ ok. elim ok [
+      | inl clash ↦ absurd (cc only clash)
+      | inr never ↦ absurd never.lower
+    ];
+    panics = λ impossible. impossible;
+    terminates = λ it impossible. absurd (none-ne-some it impossible);
+    joins = λ _. refl;
+  }
+
+  pub correct_at : IsCorrect (program_at n) 2 (claim_at n)
+  correct_at = keeps_claim (guarantee_for (executable_at n)) (claim_at n) (program_at n) implies 2
+      ⦃within = tt⦄ (adequate_at n).starts (adequate_at n).keeps
+
+  pub verified_at : IsVerified target limits linux_calls no_loader.launcher.loader [ code_at n ] 2 (λ _. claim_at n)
+  verified_at =
+      let it = subst (λ p. IsCorrect p 2 (claim_at n)) (same_at n) correct_at in
+      record {
+        typed = typed_at;
+        loads = (blank, [], refl);
+        correct = record {
+          starts = (tt, record { is_given = refl; starts = it.starts });
+          given = λ _ _. it;
+        };
+      }
+
+  pub safe_at : IsSafe (source (program_at n) 2 defaults)
+  safe_at = Safety.safe (program_at n) 2 defaults refl correct_at
+
+  pub never_faults : (trace : List Event) → ¬ (MayEnd (program_at n) (main_call 2) faulted trace)
+  never_faults trace run = bad_ending correct_at faulted trace run λ impossible. impossible.lower
+
+  pub never_panics : (trace : List Event)
+      → ¬ (MayEnd (program_at n) (main_call 2) (aborted user_abort) trace)
+  never_panics trace run = bad_ending correct_at (aborted user_abort) trace run λ impossible.
+      let clash : false ≡ true = impossible.lower in cc only clash
+
+  -- Spurious wakes must not allow the zero read to escape as a result.
+  pub never_zero : (trace : List Event)
+      → ¬ (MayEnd (program_at n) (main_call 2) (returned (a_byte 0)) trace)
+  never_zero trace run =
+      bad_ending correct_at (returned (a_byte 0)) trace run λ out. elim out.3 [
+        | inl eq ↦ let clash : a_byte 1 ≡ a_byte 0 = eq ∙ out.2 in cc only clash
+        | inr (inl eq) ↦ let clash : a_byte 2 ≡ a_byte 0 = eq ∙ out.2 in cc only clash
+        | inr (inr eq) ↦ let clash : a_byte 42 ≡ a_byte 0 = eq ∙ out.2 in cc only clash
+    ]

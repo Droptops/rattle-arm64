@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapter for a sequence of already checked MIR edges. A boundary moves
+-- forward by any finite amount, including zero. No source fairness,
+-- unboundedness of the supplied cuts or termination is needed to trace it.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use usage, usage_after
+from RattleLanguage.Options use all
+use RattleMachine.Fairness as F
+from RattleMachine.History use Message
+from RattleMachine.Machine use Step, pauses
+use RattleRefinement.Clock as C
+use RattleRefinement.Local as L
+from native.Bool use leb, ltb, ltb-eq-false_iff
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (src : R.Source) (out : R.Behavior) (r : F.Run src.program) where
+  pub record Cuts : Type 0 where
+    pub starts : R.StartsIn src (r.state 0)
+    pub mark : ℕ → ℕ
+    pub first : mark 0 ≡ 0
+    pub moves : (t : ℕ) → mark t ≤ mark (suc t)
+    pub local : (t : ℕ) → L.Matches src (r.state (mark t)) (usage src.config r (mark t)) (out t)
+
+  abbrev pub Link : ℕ → ℕ → Type 0
+  Link i j =
+      (step : Step src.program (r.state i) (r.state j)) × (usage src.config r j
+        ≡ usage_after src.config (F.mover step) (usage src.config r i))
+      × (F.missed_writes (r.step i) ≡ [] → F.missed_writes step ≡ [])
+
+  pub link : (i j : ℕ) → (suc i ≡ j) ⊎ (i ≡ j) → Link i j
+  link i j (inl eq) = subst (Link i) eq (r.step i, refl, λ h. h)
+  link i j (inr eq) = subst (Link i) eq (pauses (r.state i), refl, λ _. refl)
+
+  mod _ (c : Cuts) where
+    abbrev pub width : ℕ → ℕ
+    width t = c.mark (suc t) - c.mark t
+
+    abbrev pub index : C.Point → ℕ
+    index p = c.mark p.tick + p.slot
+
+    pub adjacent : (p : C.Point)
+        → C.fits width p
+        → (suc (index p) ≡ index (C.next width p)) ⊎ (index p ≡ index (C.next width p))
+    adjacent p fit = choose (ltb p.slot (width p.tick)) refl
+      where
+        choose : (b : Bool)
+            → ltb p.slot (width p.tick) ≡ b
+            → let q = cond b (C.at p.tick (suc p.slot)) (C.at (suc p.tick) 0) in
+              (suc (index p) ≡ index q) ⊎ (index p ≡ index q)
+        choose true _ = inl omega
+        choose false h = inr (omega only (fit, c.moves p.tick, (ltb-eq-false_iff _ _).0 h))
+
+    abbrev pub linked : (p : C.Point) → C.fits width p → Link (index p) (index (C.next width p))
+    linked p fit = link _ _ (adjacent p fit)
+
+    abbrev pub diagram : L.Diagram src out
+    diagram = record {
+      width = width;
+      state = λ p. r.state (index p);
+      used = λ p. usage src.config r (index p);
+      starts = subst (λ i. R.StartsIn src (r.state i)) (omega only c.first) c.starts;
+      free = ap (usage src.config r) {y = 0} (omega only c.first);
+      edge = λ p fit. (linked p fit).0;
+      charge = λ p fit. (linked p fit).1;
+      boundary = λ t.
+          subst (λ i. L.Matches src (r.state i) (usage src.config r i) (out t)) omega (c.local t);
+    }
+
+    -- Sufficient for simulations that reach a halted MIR suffix. More
+    -- generally a settled suffix may have blocked or hanging threads.
+    pub record Quiet (hang : R.HangingCalls) : Type 0 where
+      pub since : ℕ
+      pub asleep : (p : C.Point)
+          → since ≤ p.tick
+          → (id : ℕ) → F.is_runnable (F.in_calls hang) (r.state (index p)) id ≡ false
+      pub current : (p : C.Point) → since ≤ p.tick → F.missed_writes (r.step (index p)) ≡ []
+
+    pub progress : (hang : R.HangingCalls) → Quiet hang → L.Progress diagram hang
+    progress hang q = record {
+      threads = λ id t.
+          let p = C.at (q.since + t) 0 in
+          (p, omega, omega, λ _ ready. absurd (false≢true (sym (q.asleep p omega id) ∙ ready)));
+      writes = λ cutoff. (q.since,
+          λ p later fit.
+            ap (all λ (write : Message). leb cutoff write.access)
+              ((linked p fit).2 (q.current p later)));
+    }

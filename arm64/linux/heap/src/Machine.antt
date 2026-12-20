@@ -1,0 +1,333 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- AArch64 instructions used by the one-page allocator certificate. PC is a
+-- word index relative to entry. Only one byte of the page is addressable by
+-- this instruction subset. No arithmetic or conversion on pointers is accepted.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use Status, running, crashed, exited
+from native.Bool use eqb, ltb
+from native.List use get_or, length, set
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- 'page' represents any granted fresh, aligned nonzero low-half address.
+-- 'negative' represents an arbitrary Linux error. TBNZ tests bit 63. No
+-- accepted instruction can observe a distinction erased by this quotient.
+pub data Reg : Type 0 where
+  unknown page negative : Reg
+  scalar : ℕ → Reg
+
+pub record CPU : Type 0 where
+  pub pc : ℕ
+  pub regs : List Reg
+  pub receipt : Option Bool
+  pub byte : ℕ
+  pub status : Status
+
+abbrev pub initial : CPU
+initial = record {
+  pc = 0;
+  regs = [ unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown ];
+  receipt = none; byte = 0; status = running;
+}
+
+abbrev fault : CPU → CPU
+fault s = record s { status = crashed }
+
+abbrev put : CPU → ℕ → Reg → CPU
+put s r v = record s { pc = suc s.pc; regs = set s.regs r v }
+
+abbrev reg : CPU → ℕ → Reg
+reg s i = get_or s.regs i unknown
+
+abbrev has : CPU → ℕ → ℕ → Bool
+has s i n = elim (reg s i) [ scalar k ↦ eqb k n | _ ↦ false ]
+
+abbrev pub owns : CPU → Bool
+owns s = elim s.receipt [
+  | some true ↦ elim (reg s 0) [ page ↦ true | _ ↦ false ]
+  | _ ↦ false
+]
+
+abbrev request : CPU → Bool
+request s =
+    has s 0 0 && has s 1 4096 && has s 2 3 && has s 3 34
+      && has s 4 0xffffffffffffffff && has s 5 0
+
+-- mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0)
+-- is synchronous in this single-thread model. Only the return installs a
+-- capability. A repeated mmap or any other unrecognized syscall faults.
+abbrev service : Bool → CPU → CPU
+service ok s = elim (reg s 8) [
+  | scalar nr ↦ elim (eqb nr 222) [
+      | true ↦ elim s.receipt [
+          | some _ ↦ fault s
+          | none ↦ cond (request s)
+              (record (put s 0 (cond ok page negative)) { receipt = some ok; byte = 0 })
+              (fault s)
+        ]
+      | false ↦ elim (reg s 0) [
+          | scalar n ↦ cond (eqb nr 93) (record s { status = exited (n % 256) }) (fault s)
+          | _ ↦ fault s
+        ]
+    ]
+  | _ ↦ fault s
+]
+
+abbrev is_move : ℕ → Bool
+is_move w = (eqb (w / 0x200000) (0xd2800000 / 0x200000)
+    || eqb (w / 0x200000) (0x52800000 / 0x200000)) && ltb (w % 32) 9
+
+abbrev store : CPU → CPU
+store s = elim (reg s 1) [
+  | scalar x ↦ cond (owns s) (record s { pc = suc s.pc; byte = x % 256 }) (fault s)
+  | _ ↦ fault s
+]
+
+abbrev branch : CPU → CPU
+branch s = elim (reg s 0) [
+  | negative ↦ record s { pc = s.pc + 6 }
+  | page ↦ record s { pc = suc s.pc }
+  | _ ↦ fault s
+]
+
+abbrev pub step : Bool → CPU → ℕ → CPU
+step ok s w =
+    cond (is_move w) (put s (w % 32) (scalar (w / 32 % 65536)))
+    (cond (eqb w 0x92800004) (put s 4 (scalar 0xffffffffffffffff))
+    (cond (eqb w 0xd4000001) (service ok s)
+    (cond (eqb w 0xb7f800c0) (branch s)
+    (cond (eqb w 0x39000001) (store s)
+    (cond (eqb w 0x39400000 && owns s) (put s 0 (scalar s.byte)) (fault s))))))
+
+abbrev fetch : List ℕ → CPU → ℕ
+fetch code s = get_or code s.pc 0
+
+abbrev execute : List ℕ → Bool → CPU → Status → ℕ → CPU
+execute code ok s running (suc n) =
+    let next = step ok s (fetch code s) in
+    execute code ok next next.status n
+execute _ _ s _ _ = s
+
+abbrev pub at_tick : List ℕ → Bool → ℕ → CPU
+at_tick code ok = execute code ok initial running
+
+abbrev pub defined : CPU → Bool
+defined s = elim s.status [ crashed ↦ false | _ ↦ true ]
+
+abbrev pub supported : List ℕ → Bool → CPU → Bool
+supported code ok s = elim s.status [
+  | running ↦ defined (step ok s (fetch code s))
+  | exited _ ↦ true
+  | _ ↦ false
+]
+
+abbrev pub authorized : List ℕ → Bool → CPU → Bool
+authorized code ok s = elim s.status [
+  | running ↦ let w = fetch code s in
+      ltb s.pc (length code) && cond (eqb w 0x39000001 || eqb w 0x39400000) (ok && owns s) true
+  | exited _ ↦ true
+  | _ ↦ false
+]
+
+-- Until mmap has returned successfully, no register may contain a page
+-- capability. Only the reply to a successful mmap can create one.
+abbrev no_pointer : List Reg → Bool
+no_pointer [] = true
+no_pointer (page ∷ _) = false
+no_pointer (_ ∷ tail) = no_pointer tail
+
+abbrev pub waits : CPU → Bool
+waits s = elim s.receipt [ some true ↦ true | _ ↦ no_pointer s.regs ]
+
+abbrev pub code : List ℕ
+code = [ 0xd2800000, 0xd2820001, 0xd2800062, 0xd2800443, 0x92800004, 0xd2800005,
+    0xd2801bc8, 0xd4000001, 0xb7f800c0, 0x528000e1, 0x39000001, 0x39400000,
+    0xd2800ba8, 0xd4000001, 0x52800020, 0xd2800ba8, 0xd4000001 ]
+
+abbrev pub stop : Bool → ℕ
+stop ok = cond ok 14 12
+
+abbrev pub view : CPU → Option Bool × Status
+view s = (s.receipt, s.status)
+
+pub record Witness (ok : Bool) (n : ℕ) : Type 0 where
+  pub safe : defined (at_tick code ok n) ≡ true
+  pub subset : supported code ok (at_tick code ok n) ≡ true
+  pub access : authorized code ok (at_tick code ok n) ≡ true
+  pub returned : waits (at_tick code ok n) ≡ true
+  pub before : n < 8 → view (at_tick code ok n) ≡ (none, running)
+  pub during : 8 ≤ n → n < stop ok → view (at_tick code ok n) ≡ (some ok, running)
+  pub after : stop ok ≤ n → view (at_tick code ok n) ≡ (some ok, exited (cond ok 7 1))
+
+-- Closed instruction prefixes, followed by arbitrary terminal stuttering.
+pub witness : (ok : Bool) (n : ℕ) → Witness ok n
+witness true zero = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc zero) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc zero)) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc zero))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc zero)))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc zero))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc zero)))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc zero))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness true (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc n)))))))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ h. absurd (omega only h);
+  after = λ _. refl;
+}
+witness false zero = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc zero) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc zero)) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc zero))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc zero)))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc zero))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc (suc zero)))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc (suc (suc zero))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ _. refl;
+  during = λ h _. absurd (omega only h);
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ _. refl;
+  after = λ h. absurd (omega only h);
+}
+witness false (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc n)))))))))))) = record {
+  safe = refl; subset = refl; access = refl; returned = refl;
+  before = λ h. absurd (omega only h);
+  during = λ _ h. absurd (omega only h);
+  after = λ _. refl;
+}

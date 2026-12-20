@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A single successful upstream execution, including programs with stack
+-- storage. RattleMachineTests.Run selects a schedule and addresses, and
+-- proves the resulting steps in RattleMachine.Machine. Its address choices
+-- use 4096-byte alignment. The actual target in every step is arm64.
+--
+-- This proves existence. For all executions, see Direct.Verified.
+from Prim.Native.Nat use ℕ
+from RattleArm use arm64
+from RattleLinux.SystemCalls use linux_calls
+from RattleArmProof.Direct use Succeeds
+from RattleArmProof.Typed use code, limits
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use returned
+from RattleMachineTests.Run use by_running, ending_from, first_memory
+from RattleMachineTests.Script use no_scripts
+from RattleReference.Encoding.BuiltIn use Definition
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+mod _ (defs : List Definition) (entry expected : ℕ) where
+  abbrev program : Program
+  program = link arm64 limits linux_calls [ code defs ]
+
+  abbrev result : Value
+  result = Value.int u8 (pos expected)
+
+  abbrev pub Witness : Type 0
+  Witness = ending_from program (no_scripts program) (main_call entry) []
+      (first_memory program (no_scripts program)) ≡ some (returned result, [])
+
+  pub witness : Witness → Succeeds defs entry expected
+  witness = by_running program (no_scripts program) (main_call entry) [] (returned result, [])

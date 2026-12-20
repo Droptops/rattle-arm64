@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- All clocks increasing by zero or one. A kill freezes a prefix forever.
+-- A fair surviving running process receives unbounded instruction opportunities.
+-- Extra opportunities after exit have no effect on the terminal state.
+from Prim.Native.Nat use zero, suc, ℕ, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use Status, running
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+pub record Run : Type 0 where
+  pub ticks : ℕ → ℕ
+  pub killed : ℕ → Bool
+  pub beginning : ticks 0 ≡ 0
+  pub monotone : (i j : ℕ) → i ≤ j → ticks i ≤ ticks j
+  pub one_at_most : (t : ℕ) → ticks (suc t) ≤ suc (ticks t)
+  pub frozen : (i j : ℕ) → i ≤ j → killed i ≡ true → (killed j ≡ true) × (ticks j ≡ ticks i)
+
+abbrev pub Alive : Run → Type 0
+Alive r = (t : ℕ) → r.killed t ≡ false
+
+abbrev pub Fair : (ℕ → Status) → Run → Type 0
+Fair status r = (k : ℕ) → (t : ℕ) × ((k ≤ r.ticks t) ⊎
+    ((r.killed t ≡ true) ⊎ (status (r.ticks t) ≡ running → ⊥)))
+
+abbrev pub straight : Run
+straight = record {
+  ticks = λ t. t;
+  killed = λ _. false;
+  beginning = refl;
+  monotone = λ _ _ h. h;
+  one_at_most = λ _. omega;
+  frozen = λ _ _ _ h. absurd (false≢true h);
+}
+
+pub fair : (status : ℕ → Status) → Fair status straight
+fair _ k = (k, inl (omega))
+
+pub alive : Alive straight
+alive _ = refl
+
+pub record Cut (r : Run) (k : ℕ) : Type 0 where
+  pub time : ℕ
+  pub early : (i : ℕ) → i < time → r.ticks i < k
+  pub late : (i : ℕ) → time ≤ i → k ≤ r.ticks i
+
+abbrev pub split : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+split a b = omega
+
+mod _ (r : Run) (k : ℕ) where
+  find : (n : ℕ) → k ≤ r.ticks n → Cut r k
+  find zero h = record {
+    time = 0;
+    early = λ _ bad. absurd (omega only bad);
+    late = λ i bound. omega only (h, r.monotone 0 i bound);
+  }
+  find (suc n) h = elim (split (r.ticks n) k) [
+    | inr earlier ↦ find n earlier
+    | inl low ↦ record {
+        time = suc n;
+        early = λ i bound. omega only (low, r.monotone i n (omega only bound));
+        late = λ i bound. omega only (h, r.monotone (suc n) i bound);
+      }
+  ]
+
+  pub cut : (status : ℕ → Status) → Fair status r → Alive r
+      → ((n : ℕ) → n < k → status n ≡ running) → Cut r k
+  cut status f a active =
+      let (n, reached) = f k in
+      elim reached [
+        | inl h ↦ find n h
+        | inr other ↦ elim other [
+            | inl killed ↦ absurd (cc only (killed, a n))
+            | inr terminal ↦ elim (split (r.ticks n) k) [
+                | inr enough ↦ find n enough
+                | inl low ↦ absurd (terminal (active (r.ticks n) low))
+              ]
+          ]
+      ]
+
+pub ordered : {r : Run} {k n : ℕ} (x : Cut r k) (y : Cut r n)
+    → k ≤ n → x.time ≤ y.time
+ordered x y h = elim (split y.time x.time) [
+  | inl bad ↦ absurd (omega only (x.early y.time bad, y.late y.time (omega), h))
+  | inr good ↦ good
+]

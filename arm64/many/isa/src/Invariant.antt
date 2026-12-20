@@ -1,0 +1,219 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- State conservation for arbitrarily many workers. Every RMW has a
+-- distinct old value. No wake, retirement or observation can run ahead.
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌≤◌
+use RattleManyFair.Observation as O
+use ManyArm.Machine as M
+from ManyArm.Machine use
+    Action, PC, Pool, State, add, at, compare, entry, finish, fork, idle,
+    interrupt, issue, kill, load, parent, parked, poll, publish, retire, stopped, wake
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, ◌≡◌
+
+pub record Ordered (p : Pool) : Type 0 where
+  pub exits : p.retired ≤ p.wakes
+  pub signals : p.wakes ≤ p.word
+  pub writes : p.word ≤ p.made
+  pub reads : p.seen ≤ p.word
+
+abbrev pub mapped : O.Outcome → Type 0
+mapped O.refused = ⊥
+mapped _ = Unit
+
+abbrev pub position : ℕ → O.Outcome → PC → ℕ → ℕ → Type 0
+position _ _ entry j c = (j ≡ 0) × (c ≡ 0)
+position n r fork j c = (j ≡ c) × (c < n) × (c ≤ M.grants n r) × mapped r
+position n r (poll _) j c = (j ≡ n) × (c ≡ n) × (r ≡ O.success)
+position n r (finish rc) j c =
+    (j ≡ O.attempts n r) × (c ≡ M.grants n r) × (rc ≡ O.value r)
+position n r (stopped rc) j c =
+    (j ≡ O.attempts n r) × (c ≡ M.grants n r) × (rc ≡ O.value r)
+
+abbrev pub sleeping : PC → ℕ → Type 0
+sleeping (poll parked) h = h ≡ 0
+sleeping _ _ = Unit
+
+pub record Good (n : ℕ) (r : O.Outcome) (s : State) : Type 0 where
+  pub workers : Ordered s.pool
+  pub where_at : position n r s.pc s.calls s.pool.made
+  pub queue : sleeping s.pc s.pool.wakes
+
+abbrev pub SafeStep : ℕ → O.Outcome → State → State → Type 0
+SafeStep n r s t = Good n r t × (M.level s ≤ M.level t)
+
+pub ordered : Ordered M.empty
+ordered = record { exits = omega; signals = omega; writes = omega; reads = omega }
+
+pub initial : (n : ℕ) (r : O.Outcome) → Good n r M.initial
+initial _ _ = record { workers = ordered; where_at = (refl, refl); queue = tt }
+
+pub split : (a b : ℕ) (P : Bool → Type 0)
+    → (a < b → P true) → (b ≤ a → P false) → P (ltb a b)
+split a b P left_case right_case = go (ltb a b) refl
+  where
+    go : (f : Bool) → ltb a b ≡ f → P f
+    go true e = left_case ((ltb-eq-true_iff a b).0 e)
+    go false e = right_case ((ltb-eq-false_iff a b).0 e)
+
+nonzero_split : (a : ℕ) (P : Bool → Type 0)
+    → (0 < a → P true) → (a ≤ 0 → P false) → P (M.nonzero a)
+nonzero_split zero _ _ b = b omega
+nonzero_split (suc _) _ a _ = a omega
+
+mod _ (n : ℕ) (r : O.Outcome) (s : State) (g : Good n r s) where
+  same : SafeStep n r s s
+  same = (g, omega)
+
+  inc : s.pool.word < s.pool.made → Ordered (M.inc s.pool)
+  inc less = record {
+    exits = g.workers.exits; signals = omega only g.workers.signals;
+    writes = less; reads = omega only g.workers.reads;
+  }
+
+  signal : s.pool.wakes < s.pool.word → Ordered (M.signal s.pool)
+  signal less = record {
+    exits = omega only g.workers.exits; signals = less;
+    writes = g.workers.writes; reads = g.workers.reads;
+  }
+
+  leave : s.pool.retired < s.pool.wakes → Ordered (M.leave s.pool)
+  leave less = record {
+    exits = less; signals = g.workers.signals; writes = g.workers.writes; reads = g.workers.reads;
+  }
+
+  propagate : s.pool.seen < s.pool.word → Ordered (M.propagate s.pool)
+  propagate less = record {
+    exits = g.workers.exits; signals = g.workers.signals; writes = g.workers.writes; reads = less;
+  }
+
+unblocked : (n : ℕ) (r : O.Outcome) (pc : PC) (j : ℕ) (p q : Pool)
+    → Good n r (at pc j p) → p.made ≡ q.made → Ordered q
+    → SafeStep n r (at pc j p) (at (M.unblock pc) j q)
+unblocked n r entry j p q g eq proof =
+    (record { workers = proof; where_at = subst (position n r entry j) eq g.where_at; queue = tt }, omega)
+unblocked n r fork j p q g eq proof =
+    (record { workers = proof; where_at = subst (position n r fork j) eq g.where_at; queue = tt }, omega)
+unblocked n r (poll load) j p q g eq proof =
+    (record { workers = proof; where_at = subst (position n r (poll load) j) eq g.where_at; queue = tt }, omega)
+unblocked n r (poll compare) j p q g eq proof =
+    (record { workers = proof; where_at = subst (position n r (poll compare) j) eq g.where_at; queue = tt }, omega)
+unblocked n r (poll parked) j p q g eq proof =
+    (record { workers = proof; where_at = subst (position n r (poll parked) j) eq g.where_at; queue = tt }, omega)
+unblocked n r (finish rc) j p q g eq proof =
+    (record { workers = proof; where_at = subst (position n r (finish rc) j) eq g.where_at; queue = tt }, omega)
+unblocked n r (stopped rc) j p q g eq proof =
+    (record { workers = proof; where_at = subst (position n r (stopped rc) j) eq g.where_at; queue = tt }, omega)
+grow : (p : Pool) → Ordered p → Ordered (M.grow p)
+grow p good = record {
+  exits = good.exits; signals = good.signals; reads = good.reads; writes = omega only good.writes;
+}
+
+mod _ (n : ℕ) (r : O.Outcome) (pc : PC) (j : ℕ) (p : Pool) (g : Good n r (at pc j p)) where
+  abbrev s : State
+  s = at pc j p
+
+  abbrev Step : State → Type 0
+  Step = SafeStep n r s
+
+  worker : Step (M.control n r pc j p)
+      → (a : Action) → Step (M.active_step n r pc j p a)
+  worker reader (issue parent) = reader
+  worker _ (issue add) =
+      split p.word p.made (λ b. Step (at pc j (cond b (M.inc p) p)))
+        (λ lt. (record { workers = inc n r s g lt; where_at = g.where_at; queue = g.queue }, omega)) (λ _. same n r s g)
+  worker _ (issue wake) =
+      split p.wakes p.word (λ b. Step (cond b (at (M.unblock pc) j (M.signal p)) s))
+        (λ lt. unblocked n r pc j p (M.signal p) g refl (signal n r s g lt))
+        (λ _. same n r s g)
+  worker _ (issue retire) =
+      split p.retired p.wakes (λ b. Step (at pc j (cond b (M.leave p) p)))
+        (λ lt. (record { workers = leave n r s g lt; where_at = g.where_at; queue = g.queue }, omega)) (λ _. same n r s g)
+  worker _ (issue publish) =
+      split p.seen p.word (λ b. Step (at pc j (cond b (M.propagate p) p)))
+        (λ lt. (record { workers = propagate n r s g lt; where_at = g.where_at; queue = g.queue }, omega)) (λ _. same n r s g)
+  worker _ interrupt = unblocked n r pc j p p g refl g.workers
+  worker _ idle = same n r s g
+  worker _ kill = same n r s g
+
+map_ok : (n : ℕ) → 0 < n → (r : O.Outcome) → Good n r (at (M.after_map r) 0 M.empty)
+map_ok _ _ O.refused =
+    record { workers = ordered; where_at = (refl, refl, refl); queue = tt }
+map_ok _ pos (O.denied _) =
+    record { workers = ordered; where_at = (refl, pos, omega, tt); queue = tt }
+map_ok _ pos O.success =
+    record { workers = ordered; where_at = (refl, pos, omega, tt); queue = tt }
+
+mod _ (n : ℕ) (r : O.Outcome) (valid : O.admissible n r) where
+  mod _ (j : ℕ) (p : Pool) (g : Good n r (at fork j p)) where
+    abbrev FromFork : State → Type 0
+    FromFork = SafeStep n r (at fork j p)
+
+    granted : p.made < M.grants n r
+        → FromFork (at (cond (ltb (suc p.made) n) fork (poll load)) (suc j) (M.grow p))
+    granted lt = split (suc p.made) n
+        (λ b. FromFork (at (cond b fork (poll load)) (suc j) (M.grow p)))
+        (λ more. (record { workers = grow p g.workers;
+          where_at = (ap suc g.where_at.0, more, lt, g.where_at.3); queue = tt }, omega))
+        (λ last. (record { workers = grow p g.workers;
+          where_at = (omega only (g.where_at.0, g.where_at.1, last),
+                      omega only (g.where_at.1, last), only_success r valid lt last); queue = tt }, omega))
+      where
+        only_success : (o : O.Outcome) → O.admissible n o → p.made < M.grants n o
+            → n ≤ suc p.made → o ≡ O.success
+        only_success O.refused _ bad _ = absurd (omega only bad)
+        only_success (O.denied _) a b c = absurd (omega only (a, b, c))
+        only_success O.success _ _ _ = refl
+
+    denied : M.grants n r ≤ p.made → FromFork (at (finish 2) (suc j) p)
+    denied ge = (record { workers = g.workers; where_at = failed r g.where_at ge; queue = tt }, omega)
+      where
+        failed : (o : O.Outcome) → position n o fork j p.made → M.grants n o ≤ p.made
+            → position n o (finish 2) (suc j) p.made
+        failed O.refused h _ = absurd h.3
+        failed (O.denied i) h le = (omega only (h.0, h.2, le), omega only (h.2, le), refl)
+        failed O.success h le = absurd (omega only (h.1, le))
+
+    fork_step : FromFork (M.control n r fork j p)
+    fork_step = split p.made (M.grants n r)
+        (λ b. FromFork (cond b
+          (at (cond (ltb (suc p.made) n) fork (poll load)) (suc j) (M.grow p))
+          (at (finish 2) (suc j) p))) granted denied
+
+  reader : (pos : 0 < n) (pc : PC) (j : ℕ) (p : Pool) → Good n r (at pc j p)
+      → SafeStep n r (at pc j p) (M.control n r pc j p)
+  reader pos entry _ _ _ = (map_ok n pos r, omega)
+  reader _ fork j p g = fork_step j p g
+  reader _ (poll load) j p g = nonzero_split p.seen
+      (λ b. SafeStep n r (at (poll load) j p) (at (cond b (finish 42) (poll compare)) j p))
+      (λ _. (record { workers = g.workers; where_at = win r g.where_at; queue = tt }, omega))
+      (λ _. (record { workers = g.workers; where_at = g.where_at; queue = tt }, omega))
+    where
+      win : (o : O.Outcome) → position n o (poll load) j p.made
+          → position n o (finish 42) j p.made
+      win O.success h = (h.0, h.1, refl)
+      win O.refused h = cc only h.2
+      win (O.denied _) h = cc only h.2
+  reader _ (poll compare) j p g = nonzero_split p.word
+      (λ b. SafeStep n r (at (poll compare) j p) (at (cond b (poll load) (poll parked)) j p))
+      (λ _. (record { workers = g.workers; where_at = g.where_at; queue = tt }, omega))
+      (λ empty_word. (record { workers = g.workers; where_at = g.where_at;
+        queue = omega only (g.workers.signals, empty_word) }, omega))
+  reader _ (poll parked) j p g = (g, omega)
+  reader _ (finish _) j p g =
+      (record { workers = g.workers; where_at = g.where_at; queue = tt }, omega)
+  reader _ (stopped _) j p g = (g, omega)
+
+  by_pc : (pos : 0 < n) (pc : PC) (j : ℕ) (p : Pool) → Good n r (at pc j p) → (a : Action)
+      → SafeStep n r (at pc j p) (M.move n r pc j p a)
+  by_pc pos entry j p g a = worker n r entry j p g (reader pos entry j p g) a
+  by_pc pos fork j p g a = worker n r fork j p g (reader pos fork j p g) a
+  by_pc pos (poll load) j p g a = worker n r (poll load) j p g (reader pos (poll load) j p g) a
+  by_pc pos (poll compare) j p g a = worker n r (poll compare) j p g (reader pos (poll compare) j p g) a
+  by_pc pos (poll parked) j p g a = worker n r (poll parked) j p g (reader pos (poll parked) j p g) a
+  by_pc pos (finish rc) j p g a = worker n r (finish rc) j p g (reader pos (finish rc) j p g) a
+  by_pc _ (stopped _) j p g _ = (g, omega)
+
+  pub preserve : 0 < n → (x : State) → Good n r x → (a : Action)
+      → SafeStep n r x (M.step n r x a)
+  preserve pos x = by_pc pos x.pc x.calls x.pool

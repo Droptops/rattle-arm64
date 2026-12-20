@@ -1,0 +1,25 @@
+from RattleArmProof.Separation use Verified, spec, verify
+from RattleAssertions.Assertion {0} use Resources
+from RattleContracts.Steps {0, 0} use implementing, leaving
+from RattleDescriptions.Linking.Main use main_function
+from RattleIntegers.Integer use pos
+use RattleLanguage.Syntax as M
+from RattleLanguage.Syntax use Ty, u8
+from RattleLanguage.Value use Value
+from RattleOwnership.Model use number
+from RattleOwnership.Setting {0} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Places.Laws {0} use points_room
+from RattleSep.Statements.Accesses {0} use loading, releasing, reserving, storing
+from RattleSep.Statements.Known use nothing_known
+from RattleSep.Statements.Steps {0} use assigning, deciding, returning
+from RattleSpecs.Contract {0} use the_logic
+from RattleSpecs.Proofs.SepAssertion {0} use add_emp, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepQuantifiers use choosing
+from RattleSpecs.Proofs.SepScript {0} use ◌>>=◌, ◌>>◌
+from RattleStatements.Goal {0} use Goal
+from RattleStatements.Proofs.Calls {0} use goal_contract
+from RattleTypes.Builtin.Owned {0} use scalar_in
+from RattleTypes.Observing use observed_always
+from std.Bool use false
+from std.Option use none

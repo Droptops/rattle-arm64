@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The actual RattleGuarantees.Typed checker, on a single freestanding crate.
+-- No function is dropped, including unreachable functions. Static storage,
+-- user-defined types, trait implementations and thread locals are refused.
+from Prim.Native.Nat use ℕ
+from RattleArm use arm64
+from RattleLinux.SystemCalls use linux_calls
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Typed use
+    CrateHeaders, CrateIsTyped, HeadersAgree, ProgramIsTyped, next_crate, no_crates
+from RattleGuarantees.Verified use LoadsAlone
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use Function, TypeDefinition, default_repr
+from RattleMachine.Statics use Placement
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from RattleReference.Encoding.Numbering use never_type
+from RattleReference.Prelude use filter_map
+from RattleTypeCheck.Headers use Signature
+from native.Nat use zero-lt-suc
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub limits : CompilationConfig
+limits = record { max_type_depth = 128 }
+
+abbrev pub is_code : Definition → Bool
+is_code (of_code _ _) = true
+is_code _ = false
+
+-- Same built-in as data_type never_type default_repr [] false in
+-- RattleReference.Encoding.BuiltIn.built_ins_at. Loops can refer to it.
+abbrev pub never : TypeDefinition
+never = record {
+  generics = record { parameter_count = 0; terms = [] };
+  variants = [];
+  repr = default_repr;
+  hides_niche = false;
+}
+
+abbrev pub code : List Definition → CrateCode
+code defs = record {
+  types = [ (never_type, never) ];
+  impls = [];
+  functions = filter_map (elim [ of_code id f ↦ some (id, f) | _ ↦ none ]) defs;
+  statics = [];
+  thread_locals = [];
+}
+
+abbrev signature : ℕ × Function → Signature
+signature (_, f) = record {
+  scope = record { generics = record { parameter_count = 0; terms = [] }; kinds = [] };
+  parameters = f.parameters;
+  result = f.result;
+}
+
+abbrev pub headers : List Definition → CrateHeaders
+headers defs = record {
+  type_kinds = [ [] ];
+  impl_kinds = [];
+  signatures = map signature (code defs).functions;
+  traits = [];
+  imported = [];
+}
+
+-- No statics and no loader input, so these functions never place a value.
+abbrev pub blank : Placement arm64
+blank = record {
+  of_static = λ _. 0;
+  of_nans = λ _. 0;
+  of_function = λ _ _. (0, zero-lt-suc _);
+  of_table = λ _ _. (0, zero-lt-suc _);
+}
+
+pub record Valid (defs : List Definition) : Type 0 where
+  pub covered : all is_code defs ≡ true
+  pub typed : ProgramIsTyped arm64 limits [] [ code defs ]
+  pub loads : LoadsAlone (link arm64 limits linux_calls [ code defs ])
+
+abbrev pub intro : (defs : List Definition)
+    → all is_code defs ≡ true
+    → (checked : CrateIsTyped arm64 limits (code defs) (headers defs))
+    → HeadersAgree {target = arm64} {limits = limits} [] (next_crate (code defs) (headers defs) checked no_crates)
+    → Valid defs
+intro defs covered checked agrees = record {
+  covered = covered;
+  typed = record { each = next_crate (code defs) (headers defs) checked no_crates; agree = agrees };
+  loads = (blank, [], refl);
+}

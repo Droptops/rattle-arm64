@@ -1,0 +1,543 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A finite certificate for the explicit, per-instruction projection
+-- of herd7's ordered-before graph. Each row is an exact bit set.
+from Prim.Native.Nat use ℕ, suc, bit_and, ◌+◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bits use test_bit, test_bit-bit_and
+from native.Bool use eqb, ltb, leb, eqb-eq-true_iff, ltb-eq-true_iff,
+    leb-eq-true_iff, all_below, of_all_below
+from std.Bool use Bool, cond, true, false, false≢true, not, ◌&&◌, ◌||◌, and-eq-true_iff
+from std.Path use subst, refl, sym, ap, ◌∙◌, ◌≡◌
+use GeneralMemory.Relations as A
+from GeneralMemory.Relations use Program, Event, R, W, slot
+use GeneralMemory as M
+use GeneralMemory.Laws as L
+from std.Logic use inl, inr, ◌⊎◌
+use GeneralMemory.Order as O
+
+pub record Graph : Type 0 where
+  pub program : Program
+  pub row : Event → ℕ
+
+abbrev pub index : Event → ℕ
+index (R i) = i + i
+index (W i) = suc (i + i)
+
+abbrev ifso : Bool → Bool → Bool
+ifso x y = cond x y true
+
+yes : {x y : Bool} → ifso x y ≡ true → x ≡ true → y ≡ true
+yes {x} {y} ok eq = sym (ap (λ b. ifso b y) eq) ∙ ok
+
+join : {x y : Bool} → x ≡ true → y ≡ true → (x && y) ≡ true
+join a b = (and-eq-true_iff _ _).1 (a, b)
+
+left : {x y : Bool} → (x && y) ≡ true → x ≡ true
+left e = ((and-eq-true_iff _ _).0 e).0
+
+right : {x y : Bool} → (x && y) ≡ true → y ≡ true
+right e = ((and-eq-true_iff _ _).0 e).1
+
+neg : {b : Bool} → not b ≡ true → b ≡ true → ⊥
+neg a b = false≢true (sym (ap not b) ∙ a)
+
+denied : {b : Bool} → (b ≡ true → ⊥) → not b ≡ true
+denied {b = false} _ = refl
+denied {b = true} n = absurd (n refl)
+
+eq : {i j : ℕ} → i ≡ j → eqb i j ≡ true
+eq = (eqb-eq-true_iff _ _).1
+
+get : {i j : ℕ} → eqb i j ≡ true → i ≡ j
+get = (eqb-eq-true_iff _ _).0
+
+lt : {i j : ℕ} → i < j → ltb i j ≡ true
+lt = (ltb-eq-true_iff _ _).1
+
+less : {i j : ℕ} → ltb i j ≡ true → i < j
+less = (ltb-eq-true_iff _ _).0
+
+abbrev events : ℕ → (Event → Bool) → Bool
+events n f = all_below n (λ i. f (R i) && f (W i))
+
+at : (n : ℕ) (f : Event → Bool) → events n f ≡ true
+    → (x : Event) → slot x < n → f x ≡ true
+at n f ok (R i) valid = left (of_all_below n (λ j. f (R j) && f (W j)) ok i valid)
+at n f ok (W i) valid = right (of_all_below n (λ j. f (R j) && f (W j)) ok i valid)
+
+mod _ (g : Graph) where
+  abbrev size : ℕ
+  size = g.program.size
+
+  abbrev raw : Event → Event → Bool
+  raw x y = test_bit (g.row x) (index y)
+
+  abbrev pub ob : Event → Event → Bool
+  ob x y = ltb (slot x) size && raw x y
+
+  -- Set inclusion is checked in one integer operation per present
+  -- edge. The proof below lifts it back to all possible third events.
+  abbrev includes : Event → Event → Bool
+  includes x y = ifso (raw x y) (eqb (bit_and (g.row x) (g.row y)) (g.row y))
+
+  abbrev row_ok : Event → Bool
+  row_ok x = not (raw x x) && events size (includes x)
+
+  abbrev pub ordered : Bool
+  ordered = events size row_ok
+
+  external : ordered ≡ true → (x : Event) → ob x x ≡ true → ⊥
+  external ok x bad =
+      let valid = (and-eq-true_iff (ltb (slot x) size) (raw x x)).0 bad in
+      let checked = at size row_ok ok x (less valid.0) in
+      neg ((and-eq-true_iff (not (raw x x)) (events size (includes x))).0 checked).0 valid.1
+
+  trans : ordered ≡ true → (x y z : Event)
+      → ob x y ≡ true → ob y z ≡ true → ob x z ≡ true
+  trans ok x y z a b =
+      let first = at size row_ok ok x (less (left a)) in
+      let sub = at size (includes x) (right first) y (less (left b)) in
+      let same = get (yes sub (right a)) in
+      let bits = sym (test_bit-bit_and (g.row x) (g.row y) (index z))
+            ∙ ap (λ row. test_bit row (index z)) same ∙ right b in
+      join (left {y = raw x y} a) (left {y = raw y z} bits)
+
+mod _ (p : Program) where
+  abbrev active : Event → Bool
+  active (R i) = p.reads i
+  active (W i) = p.writes i
+
+  valid : (x : Event) → A.Active p x → slot x < p.size
+  valid (R _) r = r.0
+  valid (W _) w = w.0
+
+  present : (x : Event) → A.Active p x → active x ≡ true
+  present (R _) r = r.1
+  present (W _) w = w.1
+
+  abbrev po : ℕ → ℕ → Bool
+  po i j = eqb (p.owner i) (p.owner j) && ltb i j
+
+  before : (i j : ℕ) → A.Po p i j → po i j ≡ true
+  before i j pair = join (eq pair.0) (lt pair.1)
+
+  abbrev rel : Event → Bool
+  rel (W i) = p.release i
+  rel _ = false
+
+  abbrev acq : Event → Bool
+  acq (R i) = p.acquire i
+  acq _ = false
+
+  abbrev rcpc : Event → Bool
+  rcpc (R i) = p.rcpc i
+  rcpc _ = false
+
+  abbrev between : Event → Event → ℕ → Bool
+  between x y k = po (slot x) k && po k (slot y)
+
+  abbrev effect : Event → Event → A.Fence → Bool
+  effect _ _ A.full = true
+  effect (R i) _ A.load_barrier = p.returning i
+  effect (W _) (W _) A.store_barrier = true
+  effect _ _ _ = false
+
+  abbrev clear : Event → Event → ℕ → Bool
+  clear x y k = ifso (between x y k) (not (effect x y (p.fence k)))
+
+  abbrev unordered : Event → Event → Bool
+  unordered x y = not (rel y) && (not (acq x) && (not (rcpc x)
+      && (not (rel x && acq y) && all_below p.size (clear x y))))
+
+  none_between : (x y : Event) → slot y < p.size → unordered x y ≡ true
+      → (k : ℕ) → A.Between p (slot x) k (slot y)
+      → effect x y (p.fence k) ≡ true → ⊥
+  none_between x y hi ok k pair effectful =
+      let clear_k = of_all_below p.size (clear x y) (right {x = not (rel x && acq y)} (right {x = not (rcpc x)} (right {x = not (acq x)} (right {x = not (rel y)} ok)))) k
+            (omega only (hi, pair.1.1)) in
+      neg (yes clear_k (join (before _ _ pair.0) (before _ _ pair.1))) effectful
+
+  conflict : {x y : Event} → A.Guard p x y → slot y < p.size → unordered x y ≡ true → ⊥
+  conflict (A.before_release _ _ r) _ ok = neg (left ok) r
+  conflict (A.after_acquire _ _ a) _ ok = neg (left (right ok)) a
+  conflict (A.after_rcpc _ _ a) _ ok = neg (left (right (right ok))) a
+  conflict (A.release_acquire i j r a) _ ok =
+      neg (left {y = all_below p.size (clear (W i) (R j))} ok) (join r a)
+  conflict (A.dmb x y k pair f) hi ok =
+      none_between x y hi ok k pair (ap (effect x y) f)
+  conflict (A.dmb_ld i y k pair f ret) hi ok =
+      none_between (R i) y hi ok k pair (ap (effect (R i) y) f ∙ ret)
+  conflict (A.dmb_st i j k pair f) hi ok =
+      none_between (W i) (W j) hi ok k pair (ap (effect (W i) (W j)) f)
+
+-- Conjunction parameters stay explicit so the witnesses do not
+-- depend on conversion guessing a hidden boolean.
+parts : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+parts a b = (and-eq-true_iff a b).0
+
+forward : (a b : Bool) → cond a b true ≡ true → a ≡ true → b ≡ true
+forward a b = yes
+
+force : (b c : Bool) → (b || c) ≡ true → (c ≡ true → ⊥) → b ≡ true
+force true _ _ _ = refl
+force false _ ok bad = absurd (bad ok)
+
+choose : (k a b : Bool) → cond k a b ≡ true
+    → (k ≡ true → a ≡ true) × ((k ≡ true → ⊥) → b ≡ true)
+choose true a b h = (λ _. h, λ bad. absurd (bad refl))
+choose false a b h = (λ bad. absurd (false≢true bad), λ _. h)
+
+mod _ (g : Graph) where
+  abbrev p : Program
+  p = g.program
+
+  abbrev link : ℕ → ℕ → Bool → Bool → Bool
+  link i j local remote = cond (eqb (p.owner i) (p.owner j)) local remote
+
+  within : (i j : ℕ) (a b : Bool) → link i j a b ≡ true → A.Int p i j → a ≡ true
+  within i j a b ok same = (choose _ a b ok).0 (eq same)
+
+  remote : (i j : ℕ) (a b : Bool) → link i j a b ≡ true → A.Ext p i j → b ≡ true
+  remote i j a b ok diff = (choose _ a b ok).1 (λ e. diff (get e))
+
+  abbrev builder : Event → Event → Bool
+  builder x y = ifso (active p x && (active p y && po p (slot x) (slot y)))
+      (raw g x y || unordered p x y)
+
+  abbrev pub barriers : Bool
+  barriers = events p.size (λ x. events p.size (builder x))
+
+  bob : barriers ≡ true → (x y : Event) → A.Active p x → A.Active p y
+      → A.Po p (slot x) (slot y) → A.Guard p x y → ob g x y ≡ true
+  bob ok x y ax ay order guard =
+      let vx = valid p x ax in
+      let vy = valid p y ay in
+      let row = at p.size (λ v. events p.size (builder v)) ok x vx in
+      let pair = at p.size (builder x) row y vy in
+      let required = join (present p x ax) (join (present p y ay) (before p _ _ order)) in
+      let disj = forward _ (raw g x y || unordered p x y) pair required in
+      join (lt vx) (force _ _ disj (conflict p guard vy))
+
+  abbrev rf : ℕ → Bool
+  rf i = let w = p.src i in
+      (ltb w p.size && p.writes w)
+      && (eqb (p.loc w) (p.loc i)
+      && (eqb (p.observed i) (p.stored w)
+      && (link w i (ltb w i) (raw g (W w) (R i))
+      && ifso (p.writes i) (raw g (R i) (W i)))))
+
+  abbrev pub sources : Bool
+  sources = all_below p.size (λ i. ifso (p.reads i) (rf i))
+
+  record Source (i : ℕ) : Type 0 where
+    write : A.Write p (p.src i)
+    location : p.loc (p.src i) ≡ p.loc i
+    value : p.observed i ≡ p.stored (p.src i)
+    internal : A.Int p (p.src i) i → p.src i < i
+    external : A.Ext p (p.src i) i → ob g (W (p.src i)) (R i) ≡ true
+    atomic : A.Write p i → ob g (R i) (W i) ≡ true
+
+  source : sources ≡ true → (i : ℕ) → A.Read p i → Source i
+  source ok i r =
+      let w = p.src i in
+      let one = of_all_below p.size (λ j. ifso (p.reads j) (rf j)) ok i r.0 in
+      let info : rf i ≡ true = forward (p.reads i) (rf i) one r.1 in
+      let (write, rest) = parts (ltb w p.size && p.writes w)
+            (eqb (p.loc w) (p.loc i) && (eqb (p.observed i) (p.stored w)
+             && (link w i (ltb w i) (raw g (W w) (R i))
+             && ifso (p.writes i) (raw g (R i) (W i))))) info in
+      let (valid, wr) = parts (ltb w p.size) (p.writes w) write in
+      let (loc, result) = parts (eqb (p.loc w) (p.loc i))
+            (eqb (p.observed i) (p.stored w) && (link w i (ltb w i) (raw g (W w) (R i))
+             && ifso (p.writes i) (raw g (R i) (W i)))) rest in
+      let (val, edges) = parts (eqb (p.observed i) (p.stored w))
+            (link w i (ltb w i) (raw g (W w) (R i))
+             && ifso (p.writes i) (raw g (R i) (W i))) result in
+      let (edge, amo) = parts (link w i (ltb w i) (raw g (W w) (R i)))
+            (ifso (p.writes i) (raw g (R i) (W i))) edges in
+      record {
+          write = (less valid, wr); location = get loc; value = get val;
+          internal = λ same. less (within w i (ltb w i) (raw g (W w) (R i)) edge same);
+          external = λ diff. join valid (remote w i (ltb w i) (raw g (W w) (R i)) edge diff);
+          atomic = λ a. join (lt r.0) (forward (p.writes i) (raw g (R i) (W i)) amo a.1);
+      }
+
+  abbrev co : ℕ → ℕ → Bool
+  co i j = ifso (p.writes i && (p.writes j && eqb (p.loc i) (p.loc j)))
+      (ifso (eqb (p.rank i) (p.rank j)) (eqb i j)
+       && ifso (ltb (p.rank i) (p.rank j)) (link i j (ltb i j) (raw g (W i) (W j))))
+
+  abbrev fr : ℕ → ℕ → Bool
+  fr i j = ifso (p.reads i && (p.writes j && (eqb (p.loc (p.src i)) (p.loc j)
+              && ltb (p.rank (p.src i)) (p.rank j))))
+      (link i j (leb i j) (raw g (R i) (W j)) && ifso (p.writes i) (leb (p.rank i) (p.rank j)))
+
+  abbrev pairs : (ℕ → ℕ → Bool) → Bool
+  pairs f = all_below p.size (λ i. all_below p.size (f i))
+
+  pair : (f : ℕ → ℕ → Bool) → pairs f ≡ true
+      → (i j : ℕ) → i < p.size → j < p.size → f i j ≡ true
+  pair f ok i j vi vj = of_all_below p.size (f i)
+      (of_all_below p.size (λ k. all_below p.size (f k)) ok i vi) j vj
+
+  co_info : pairs co ≡ true → (i j : ℕ) → A.Write p i → A.Write p j → p.loc i ≡ p.loc j
+      → (p.rank i ≡ p.rank j → i ≡ j)
+      × (p.rank i < p.rank j → link i j (ltb i j) (raw g (W i) (W j)) ≡ true)
+  co_info ok i j a b same =
+      let x = eqb (p.rank i) (p.rank j) in
+      let y = ltb (p.rank i) (p.rank j) in
+      let edge = link i j (ltb i j) (raw g (W i) (W j)) in
+      let valid = join a.1 (join b.1 (eq same)) in
+      let tests = forward _ (ifso x (eqb i j) && ifso y edge) (pair co ok i j a.0 b.0) valid in
+      let (one, two) = parts (ifso x (eqb i j)) (ifso y edge) tests in
+      (λ tie. get (forward x (eqb i j) one (eq tie)), λ l. forward y edge two (lt l))
+
+  fr_info : pairs fr ≡ true → (i j : ℕ) → A.Fr p i j
+      → (link i j (leb i j) (raw g (R i) (W j)) ≡ true)
+          × (A.Write p i → p.rank i ≤ p.rank j)
+  fr_info ok i j f =
+      let edge = link i j (leb i j) (raw g (R i) (W j)) in
+      let gap = leb (p.rank i) (p.rank j) in
+      let pre = join f.0.1 (join f.1.1.1 (join (eq f.1.2) (lt f.1.3))) in
+      let info = forward _ (edge && ifso (p.writes i) gap) (pair fr ok i j f.0.0 f.1.1.0) pre in
+      let (e, gap_test) = parts edge (ifso (p.writes i) gap) info in
+      (e, λ w. (leb-eq-true_iff _ _).0 (forward (p.writes i) gap gap_test w.1))
+
+  abbrev pub check : Bool
+  check = ordered g && (barriers && (sources && (pairs co && pairs fr)))
+
+  pub certify : check ≡ true → A.Arm p
+  certify proof =
+      let (ord, rest) = parts (ordered g) (barriers && (sources && (pairs co && pairs fr))) proof in
+      let (bar, facts) = parts barriers (sources && (pairs co && pairs fr)) rest in
+      let (r, edges) = parts sources (pairs co && pairs fr) facts in
+      let (c, f) = parts (pairs co) (pairs fr) edges in
+      record {
+          source = λ i a. (source r i a).write;
+          location = λ i a. (source r i a).location;
+          value = λ i a. (source r i a).value;
+          unique = λ i j a b same. (co_info c i j a b same).0;
+          ob = ob g; external = external g ord; trans = trans g ord;
+          aob = λ i a. (source r i a.0).atomic a.1; bob = bob bar;
+          rfe = λ i a. (source r i a).external;
+          coe_edge = λ i j e ext. join (lt e.0.0) (remote i j (ltb i j) (raw g (W i) (W j))
+              ((co_info c i j e.0 e.1 e.2).1 e.3) ext);
+          fre = λ i j e ext. join (lt e.0.0) (remote i j (leb i j) (raw g (R i) (W j))
+              (fr_info f i j e).0 ext);
+          coRW = λ i a same bad. omega only ((source r i a).internal same, bad);
+          coWW = λ i j e rev. omega only (rev.1, less (within i j (ltb i j) (raw g (W i) (W j))
+              ((co_info c i j e.0 e.1 e.2).1 e.3) (sym rev.0)));
+          coWR = λ i j e rev. omega only (rev.1, (leb-eq-true_iff i j).0
+              (within i j (leb i j) (raw g (R i) (W j)) (fr_info f i j e).0 (sym rev.0)));
+          atomic = λ i k a e later. absurd (omega only ((fr_info f i k e).1 a.1, later.3));
+      }
+
+  pub serial : (proof : check ≡ true) → A.Covered p
+      → M.Serial p (O.height p (certify proof))
+  serial proof = M.linearize p (certify proof)
+
+-- The transport format uses columns of one byte per slot for small
+-- labels, one bit for tags and 2*n bits for each ordered-before row.
+-- Only this encoder has a byte-label limit. Graph and certify do not.
+abbrev byte : ℕ → ℕ → ℕ
+byte xs i = xs / 256 ^ i % 256
+
+abbrev fence : ℕ → ℕ → A.Fence
+fence xs i =
+    let tag = byte xs i in
+    cond (eqb tag 1) A.full (cond (eqb tag 2) A.load_barrier
+      (cond (eqb tag 3) A.store_barrier A.none))
+
+abbrev pub unpack : (n owners locations reads writes acquire rcpc release
+    fences src ranks stored observed edges : ℕ) → Graph
+unpack n owners locations reads writes acquire rcpc release fences src ranks stored observed edges =
+    let base = 2 ^ (n + n) in
+    record {
+        program = record {
+            size = n; owner = byte owners; loc = byte locations;
+            reads = test_bit reads; writes = test_bit writes;
+            acquire = test_bit acquire; rcpc = test_bit rcpc; release = test_bit release;
+            returning = λ _. true; fence = fence fences; src = byte src;
+            rank = byte ranks; stored = byte stored; observed = byte observed;
+        };
+        row = λ x. edges / base ^ index x % base;
+    }
+
+-- Exp-haz-ob is useful even for two completely unguarded loads.
+-- The later load's external fr successor must be ordered after the
+-- earlier load when both reads are in po and address the same word.
+mod _ (g : Graph) where
+  abbrev mem : Program
+  mem = g.program
+
+  abbrev succ_edge : ℕ → ℕ → ℕ → Bool
+  succ_edge i j k = ifso (mem.writes k &&
+      (eqb (mem.loc (mem.src j)) (mem.loc k) &&
+      (ltb (mem.rank (mem.src j)) (mem.rank k) && not (eqb (mem.owner j) (mem.owner k)))))
+      (raw g (R i) (W k))
+
+  abbrev hazard_pair : ℕ → ℕ → Bool
+  hazard_pair i j = ifso (mem.reads i && (mem.reads j &&
+      (eqb (mem.loc i) (mem.loc j) && po mem i j))) (all_below mem.size (succ_edge i j))
+
+  abbrev pub hazards : Bool
+  hazards = pairs g hazard_pair
+
+  pub hazard : hazards ≡ true → (i j k : ℕ) → A.Read mem i → A.Po mem i j
+      → mem.loc i ≡ mem.loc j → A.Fr mem j k → A.Ext mem j k → ob g (R i) (W k) ≡ true
+  hazard ok i j k a ord loc edge ext =
+      let first = join a.1 (join edge.0.1 (join (eq loc) (before mem i j ord))) in
+      let all = forward _ (all_below mem.size (succ_edge i j))
+            (pair g hazard_pair ok i j a.0 edge.0.0) first in
+      let outer : not (eqb (mem.owner j) (mem.owner k)) ≡ true =
+            denied (λ bad. ext (get bad)) in
+      let need = join edge.1.1.1 (join (eq edge.1.2) (join (lt edge.1.3) outer)) in
+      let yes_k = of_all_below mem.size (succ_edge i j) all k edge.1.1.0 in
+      join (lt a.0) (forward _ (raw g (R i) (W k)) yes_k need)
+
+  pub monotone : check g ≡ true → hazards ≡ true → (i j : ℕ)
+      → A.Read mem i → A.Read mem j → A.Po mem i j → mem.loc i ≡ mem.loc j
+      → mem.rank (mem.src i) ≤ mem.rank (mem.src j)
+  unfolding certify
+  monotone proof hz i j a b ord same =
+      let arm = certify g proof in
+      let w = mem.src i in
+      let src = arm.source i a in
+      let cases : (mem.rank w ≤ mem.rank (mem.src j)) ⊎ (mem.rank (mem.src j) < mem.rank w) =
+            omega in
+      elim cases [
+        | inl le ↦ le
+        | inr back ↦
+            let loc = arm.location j b ∙ sym same ∙ sym (arm.location i a) in
+            let edge : A.Fr mem j w = (b, (arm.source j b, src, loc, back)) in
+            elim (L.split mem w i) [
+              | inl own ↦
+                  let earlier = L.internal_rf mem arm i a own in
+                  absurd (arm.coWR j w edge (own ∙ ord.0, omega only (earlier, ord.1)))
+              | inr ext ↦
+                  let across : A.Ext mem j w = λ e. ext (sym e ∙ sym ord.0) in
+                  let after = hazard hz i j w a ord same edge across in
+                  absurd (arm.external (R i) (arm.trans (R i) (W w) (R i)
+                      after (arm.rfe i a ext)))
+            ]
+      ]
+
+  -- A subsequent load can retain a rank without changing the value.
+  pub stable : check g ≡ true → (i j : ℕ) → A.Read mem i → A.Read mem j
+      → mem.loc i ≡ mem.loc j → mem.rank (mem.src i) ≡ mem.rank (mem.src j)
+      → mem.observed i ≡ mem.observed j
+  stable proof i j a b same equal =
+      let arm = certify g proof in
+      let loc = arm.location i a ∙ same ∙ sym (arm.location j b) in
+      let src = arm.unique (mem.src i) (mem.src j) (arm.source i a) (arm.source j b) loc equal in
+      arm.value i a ∙ ap mem.stored src ∙ sym (arm.value j b)
+
+  pub record Certified : Type 0 where
+    pub facts : check g ≡ true
+    pub visibility : hazards ≡ true
+    pub arm : A.Arm mem
+    pub exact : arm.ob ≡ ob g
+    pub nondecreasing : (i j : ℕ)
+        → A.Read mem i → A.Read mem j → A.Po mem i j → mem.loc i ≡ mem.loc j
+        → mem.rank (mem.src i) ≤ mem.rank (mem.src j)
+
+  pub accepted : check g ≡ true → hazards ≡ true → Certified
+  unfolding certify
+  accepted proof hz = record {
+      facts = proof; visibility = hz; arm = certify g proof; exact = refl;
+      nondecreasing = monotone proof hz;
+  }
+
+-- Independently classify the SAME reads-from and coherence execution
+-- for serializability. A candidate schedule supplies fresh order rows.
+-- Strengthening tags is used only to construct a serial witness.
+abbrev pub witness : Graph → ℕ → Graph
+witness g bits =
+    let base = 2 ^ (g.program.size + g.program.size) in
+    record {
+        program = record g.program { acquire = λ _. true; release = λ _. true };
+        row = λ x. bits / base ^ index x % base;
+    }
+
+pub replay : (g : Graph) (bits : ℕ) (ok : check (witness g bits) ≡ true)
+    → M.Serial g.program (O.height (witness g bits).program (certify (witness g bits) ok))
+replay g bits ok =
+    let w = witness g bits in
+    let stronger = M.strong w.program (certify w ok)
+          (record { loads = λ _ _. refl; stores = λ _ _. refl }) in
+    record {
+        order = stronger.order; program = stronger.program; coherence = stronger.coherence;
+        source = stronger.source; location = stronger.location; value = stronger.value;
+        prior = stronger.prior; latest = stronger.latest; immediate = stronger.immediate;
+    }
+
+-- A cycle over distinct instruction slots is a checkable witness
+-- against every serial order. A read cannot precede itself via fr.
+mod _ (p : Program) where
+  abbrev pub Required : ℕ → ℕ → Type 0
+  Required i j = (h : ℕ → ℕ) → M.Serial p h → O.Before h i j
+
+  abbrev isMem : ℕ → Bool
+  isMem i = ltb i p.size && (p.reads i || p.writes i)
+
+  member : (i : ℕ) → isMem i ≡ true → A.Mem p i
+  member i ok = cases (p.reads i) refl
+    where
+      cases : (b : Bool) → p.reads i ≡ b → A.Mem p i
+      cases true yes_read =
+          inl (less (left {y = p.reads i || p.writes i} ok), yes_read)
+      cases false no_read =
+          let (inside, any) = parts (ltb i p.size) (p.reads i || p.writes i) ok in
+          inr (less inside, sym (ap (λ b. b || p.writes i) no_read) ∙ any)
+
+  abbrev isRead : ℕ → Bool
+  isRead i = ltb i p.size && p.reads i
+
+  abbrev isWrite : ℕ → Bool
+  isWrite i = ltb i p.size && p.writes i
+
+  read : (i : ℕ) → isRead i ≡ true → A.Read p i
+  read i ok = let (a,b) = parts (ltb i p.size) (p.reads i) ok in (less a, b)
+
+  write : (i : ℕ) → isWrite i ≡ true → A.Write p i
+  write i ok = let (a,b) = parts (ltb i p.size) (p.writes i) ok in (less a, b)
+
+  pub poEdge : (i j : ℕ) → isMem i ≡ true → isMem j ≡ true → po p i j ≡ true → Required i j
+  poEdge i j a b order h s =
+      let (same, early) = parts (eqb (p.owner i) (p.owner j)) (ltb i j) order in
+      s.program i j (member i a) (member j b) (get same, less early)
+
+  pub rfEdge : (i j : ℕ) → isRead j ≡ true → p.src j ≡ i → Required i j
+  rfEdge i j valid eq h s = subst (λ k. O.Before h k j) eq (s.prior j (read j valid))
+
+  pub coEdge : (i j : ℕ) → isWrite i ≡ true → isWrite j ≡ true
+      → p.loc i ≡ p.loc j → ltb (p.rank i) (p.rank j) ≡ true → Required i j
+  coEdge i j wi wj same ord h s =
+      s.coherence i j (write i wi, write j wj, same, less ord)
+
+  pub frEdge : (i j : ℕ) → isRead i ≡ true → isWrite j ≡ true
+      → p.loc i ≡ p.loc j → ltb (p.rank (p.src i)) (p.rank j) ≡ true
+      → eqb i j ≡ false → Required i j
+  frEdge i j ri wj same ord ne h s =
+      let r = read i ri in
+      let w = write j wj in
+      let after = s.coherence (p.src i) j (s.source i r, w, s.location i r ∙ same, less ord) in
+      elim (s.order.compare i j) [
+        | inl early ↦ early
+        | inr (inl tie) ↦ absurd (false≢true (sym ne ∙ eq tie))
+        | inr (inr before) ↦
+            let prev = s.latest i j r w (sym same) before in
+            elim prev [
+              | inl equal ↦ absurd (omega only (less ord, ap p.rank equal))
+              | inr prior ↦ absurd (s.order.strict j (s.order.trans j (p.src i) j prior after))
+            ]
+      ]
+
+  pub chain : (i j k : ℕ) → Required i j → Required j k → Required i k
+  chain i j k a b h s = s.order.trans i j k (a h s) (b h s)
+
+  pub refute : (i : ℕ) → Required i i → (h : ℕ → ℕ) → M.Serial p h → ⊥
+  refute i loop h s = s.order.strict i (loop h s)
+
+pub possible : (g : Graph) (bits : ℕ) → check (witness g bits) ≡ true
+    → (h : ℕ → ℕ) × M.Serial g.program h
+possible g bits ok = (O.height (witness g bits).program (certify (witness g bits) ok), replay g bits ok)

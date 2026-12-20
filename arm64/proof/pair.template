@@ -1,0 +1,118 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleStatementsTests.Links and RattleContractsTests.Effects.Quiet.
+abbrev helper : M.Function
+helper = @HELPER@
+
+abbrev main : M.Function
+main = @MAIN@
+
+abbrev pub defs : List Definition
+defs = [ of_code 2 helper, of_code 3 main ]
+
+abbrev desc : FunctionContract
+desc = record {
+  id = 2;
+  is_confined = true;
+  Generics = Unit {1};
+  at_generics = λ _ _. record {
+    generic_args = [];
+    constraints = [];
+    callable = callable as_a_value 0 (λ _. []) (λ _. [ unsigned_source u8, unsigned_source u8 ])
+      (λ _. unsigned_source u8) (Unit {0})
+      λ _ _. record {
+        requires = λ _ a b. (a ≡ @A@) × (b ≡ @B@);
+        ensures = λ _ _ _ n. n ≡ @N@;
+        total_if = λ _ _ _. Unit {0};
+        allows = λ _ _ _. no_effects;
+      };
+  };
+}
+
+abbrev exact : Needs → Contract
+exact needs =
+    contract [ int_type u8, int_type u8 ] (int_type u8) (Unit {0})
+      (λ _. [ Value.int u8 (pos @A@), Value.int u8 (pos @B@) ])
+      (λ _. needs) (λ _. []) (λ _. ftrue) λ _ v. ftruth (v ≡ Value.int u8 (pos @N@))
+
+abbrev rows : GenericRows desc
+rows _ _ asked = OneRowEach (Unit {0}) λ _. row_of (exact asked.needs)
+
+abbrev imports : List Use
+imports = [ calls_rows lower_rank desc rows ]
+
+@TABLE@
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  callee : RowsGoal [] helper desc rows
+  callee _ B _ _ _ _ _ (row_for_index _) =
+      as_asked (λ _. refl)
+        (implementing helper [] (exact (needs_for B.wanted (own_floor B))) nothing_known
+          refl refl λ _ _ _ _ _. do
+@STEPS@
+
+  caller : Goal imports main (main_function (spec 3 @N@) 0) none
+  caller G B g uses _ _ =
+      implementing main [] (goal_contract (main_function (spec 3 @N@) 0) none B g)
+        nothing_known refl refl λ _ τ t _ offers. do
+          q ← reserving "b" "qb" refl
+          p ← reserving "a" "pa" refl
+          assigning refl
+          storing "a" refl itself
+          assigning refl
+          storing "b" refl itself
+          loading _ _ "a" refl itself
+          loading _ _ "b" refl itself
+          let floor = at_height B B.witnesses.during B.witnesses.level
+          let may = covers_height B B.witnesses.during 1
+          let row =
+              row_declared G desc rows lower_rank tt B.wanted (floor 0) (floor 1) uses.0
+                (same_floor (floor 1)) tt tt (row_for_index tt)
+          v ← invoking τ t row tt ⦃calm = may_enter_at B.wanted (own_floor B) _ t offers⦄ [] "post"
+                refl ⊑_static (may.offers t offers) may.fold itself
+          found ← obtain "post" itself
+          rewriting 7 refl found
+          releasing "a" "pa" refl (mono (points_room _ _ _) itself)
+          releasing "b" "qb" refl (mono (points_room _ _ _) itself)
+          assigning refl
+          returning refl
+          leaving [] refl (
+              choosing _ (number @N@) (
+                add_emp
+                ⨾ mono (scalar_in ⦃B = G.runtime.builtins⦄ (Ty.int u8) (Value.int u8 (pos @N@)))
+                    (observed_always λ _. record { lower = refl })))
+
+abbrev contents : Contents
+contents = record no_contents { functions = (code defs).functions; types = (code defs).types }
+
+abbrev proof : CrateProofs
+proof = record {
+  functions = [
+    with_rank 0 1 (by_rows [] helper desc rows λ R S. callee ⦃R = R⦄ ⦃S = S⦄),
+    with_rank 1 0 (by_goal imports main (main_function (spec 3 @N@) 0) none
+        λ R S. caller ⦃R = R⦄ ⦃S = S⦄) ];
+  more_specs = []; copies = []; statics = []; weakenings = []; laws = []; rules = []; height = 2;
+}
+
+app : CrateIsProved contents [] [ calls_function (main_function (spec 3 @N@) 0) ]
+app = crate_is_proved _ _ _ proof refl
+
+-- Check the upstream link obligations directly, including per-kind ids.
+correct : ProgramIsCorrect no_loader.launcher host [ code defs ] (spec 3 @N@)
+correct = record {
+  correct = linked_is_correct host known [ code defs ] [ as_linked app ] (spec 3 @N@) 0 (record {
+    same_code = refl;
+    exported = ((inl refl, tt), (tt, tt));
+    distinct = refl;
+    no_clash = refl;
+    foreign = meet_anywhere host (all_contents [ as_linked app ]) known.foreign refl;
+    loads = load_together no_loader (link arm64 limits linux_calls [ code defs ])
+      (λ _. omega) refl refl (λ _ _. tt);
+    values = λ _ _. refl;
+    zeros = refl;
+    statics = refl;
+  });
+}
+
+pub full_mir : Verified program.1 program.0 @N@
+full_mir = record { typed = well_typed.typed; loads = well_typed.loads; correct = correct.correct }

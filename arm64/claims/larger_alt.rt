@@ -1,0 +1,7 @@
+fn larger(a: u8, b: u8) -> u8 {
+    if a < b { b } else { a }
+}
+
+fn main() -> u8 ensures { result ≡ 83 } {
+    larger(83, 17)
+}

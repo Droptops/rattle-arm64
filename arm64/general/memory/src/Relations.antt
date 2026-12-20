@@ -1,0 +1,144 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- ArmARM-N.a application memory fragment. Each natural slot below
+-- size represents one instruction, in program order within a thread.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Bool use Bool, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+pub data Fence : Type 0 where
+  none full load_barrier store_barrier : Fence
+
+pub data Event : Type 0 where
+  R W : ℕ → Event
+
+abbrev pub slot : Event → ℕ
+slot (R i) = i
+slot (W i) = i
+
+-- An RMW has both bits set. A failed CAS is read-only. Initialization
+-- is represented by explicit writes on separate artificial threads.
+pub record Program : Type 0 where
+  pub size : ℕ
+  pub owner : ℕ → ℕ
+  pub loc : ℕ → ℕ
+  pub reads : ℕ → Bool
+  pub writes : ℕ → Bool
+  pub acquire : ℕ → Bool
+  pub rcpc : ℕ → Bool
+  pub release : ℕ → Bool
+  pub returning : ℕ → Bool
+  pub fence : ℕ → Fence
+  pub src : ℕ → ℕ
+  pub rank : ℕ → ℕ
+  pub stored : ℕ → ℕ
+  pub observed : ℕ → ℕ
+
+abbrev pub Read : Program → ℕ → Type 0
+Read p i = (i < p.size) × (p.reads i ≡ true)
+
+abbrev pub Write : Program → ℕ → Type 0
+Write p i = (i < p.size) × (p.writes i ≡ true)
+
+abbrev pub Active : Program → Event → Type 0
+Active p (R i) = Read p i
+Active p (W i) = Write p i
+
+abbrev pub Mem : Program → ℕ → Type 0
+Mem p i = Read p i ⊎ Write p i
+
+abbrev pub Rmw : Program → ℕ → Type 0
+Rmw p i = Read p i × Write p i
+
+abbrev pub Int : Program → ℕ → ℕ → Type 0
+Int p i j = p.owner i ≡ p.owner j
+
+abbrev pub Ext : Program → ℕ → ℕ → Type 0
+Ext p i j = Int p i j → ⊥
+
+abbrev pub Po : Program → ℕ → ℕ → Type 0
+Po p i j = Int p i j × (i < j)
+
+abbrev pub Co : Program → ℕ → ℕ → Type 0
+Co p i j = Write p i × Write p j × (p.loc i ≡ p.loc j) × (p.rank i < p.rank j)
+
+-- Each read has the single source p.src i. Fr is rf^-1 ; co,
+-- with disjoint read and write events even for an RMW.
+abbrev pub Fr : Program → ℕ → ℕ → Type 0
+Fr p i j = Read p i × Co p (p.src i) j
+
+abbrev pub Between : Program → ℕ → ℕ → ℕ → Type 0
+Between p i k j = Po p i k × Po p k j
+
+-- The surrounding bob rule checks that both endpoints are explicit
+-- memory events. Acquire is RCsc and rcpc denotes Q in the CAT file.
+pub data Guard (p : Program) : Event → Event → Type 0 where
+  before_release : (x : Event) (j : ℕ) → p.release j ≡ true → Guard p x (W j)
+  after_acquire : (i : ℕ) (y : Event) → p.acquire i ≡ true → Guard p (R i) y
+  after_rcpc : (i : ℕ) (y : Event) → p.rcpc i ≡ true → Guard p (R i) y
+  release_acquire : (i j : ℕ) → p.release i ≡ true → p.acquire j ≡ true
+      → Guard p (W i) (R j)
+  dmb : (x y : Event) (k : ℕ) → Between p (slot x) k (slot y) → p.fence k ≡ full
+      → Guard p x y
+  dmb_ld : (i : ℕ) (y : Event) (k : ℕ) → Between p i k (slot y)
+      → p.fence k ≡ load_barrier → p.returning i ≡ true → Guard p (R i) y
+  dmb_st : (i j k : ℕ) → Between p i k j → p.fence k ≡ store_barrier → Guard p (W i) (W j)
+
+-- The internal exception in the CAT atomic axiom may use a different
+-- middle write from the one supplied in the violating fr ; co path.
+abbrev pub Internal : Program → ℕ → Type 0
+Internal p i = (k : ℕ) × Fr p i k × Int p i k × Co p k i × Int p k i
+
+pub record Arm (p : Program) : Type 0 where
+  -- Well-formed rf, value transmission and per-location coherence.
+  pub source : (i : ℕ) → Read p i → Write p (p.src i)
+  pub location : (i : ℕ) → Read p i → p.loc (p.src i) ≡ p.loc i
+  pub value : (i : ℕ) → Read p i → p.observed i ≡ p.stored (p.src i)
+  pub unique : (i j : ℕ) → Write p i → Write p j → p.loc i ≡ p.loc j
+      → p.rank i ≡ p.rank j → i ≡ j
+  -- A decidable strict transitive superrelation of the selected
+  -- ordered-before generators. The full CAT ob is one candidate.
+  pub ob : Event → Event → Bool
+  pub external : (x : Event) → ob x x ≡ true → ⊥
+  pub trans : (x y z : Event) → ob x y ≡ true → ob y z ≡ true → ob x z ≡ true
+  pub aob : (i : ℕ) → Rmw p i → ob (R i) (W i) ≡ true
+  pub bob : (x y : Event) → Active p x → Active p y → Po p (slot x) (slot y)
+      → Guard p x y → ob x y ≡ true
+  pub rfe : (i : ℕ) → Read p i → Ext p (p.src i) i → ob (W (p.src i)) (R i) ≡ true
+  pub coe_edge : (i j : ℕ) → Co p i j → Ext p i j → ob (W i) (W j) ≡ true
+  pub fre : (i j : ℕ) → Fr p i j → Ext p i j → ob (R i) (W j) ≡ true
+  -- coRW includes the rmw self case. Equal locations are implicit
+  -- in the given rf, co and fr edges.
+  pub coRW : (i : ℕ) → Read p i → Int p (p.src i) i → i ≤ p.src i → ⊥
+  pub coWW : (i j : ℕ) → Co p i j → Po p j i → ⊥
+  pub coWR : (i j : ℕ) → Fr p i j → Po p j i → ⊥
+  pub atomic : (i k : ℕ) → Rmw p i → Fr p i k → Co p k i → Internal p i
+
+abbrev pub Covered : Program → Type 0
+Covered p = (x y : Event) → Active p x → Active p y
+    → Po p (slot x) (slot y) → Guard p x y
+
+-- One sufficient policy. Fully fenced ordinary accesses may instead
+-- supply a proof of Covered directly, using the barrier constructors.
+pub record Strong (p : Program) : Type 0 where
+  pub loads : (i : ℕ) → Read p i → p.acquire i ≡ true
+  pub stores : (i : ℕ) → Write p i → p.release i ≡ true
+
+pub covers : (p : Program) → Strong p → Covered p
+covers p s (R i) y ri _ _ = after_acquire i y (s.loads i ri)
+covers p s (W i) (W j) _ wj _ = before_release (W i) j (s.stores j wj)
+covers p s (W i) (R j) wi rj _ = release_acquire i j (s.stores i wi) (s.loads j rj)
+
+-- Sufficient for ordinary loads and stores separated by full DMBs.
+abbrev pub Separated : Program → Type 0
+Separated p = (i j : ℕ) → Mem p i → Mem p j → Po p i j
+    → (k : ℕ) × Between p i k j × (p.fence k ≡ full)
+
+memory : (p : Program) (x : Event) → Active p x → Mem p (slot x)
+memory _ (R _) r = inl r
+memory _ (W _) w = inr w
+
+pub barriers : (p : Program) → Separated p → Covered p
+barriers p f x y a b po =
+    let (k, inside, full_dmb) = f (slot x) (slot y) (memory p x a) (memory p y b) po in
+    dmb x y k inside full_dmb

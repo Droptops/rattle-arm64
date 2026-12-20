@@ -1,0 +1,260 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Opt-in Linux runtime bridge. Only the driver supplies the declaration
+-- crate. Runtime bodies are external obligations and have no MIR definitions.
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌-◌, ◌/◌
+from Prim.Native.String use String, ◌++◌
+use RattleArm as Bare
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use Target
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from RattleReference.Names.Crates use Crate
+from RattleReference.Names.Items use
+    Item, Items, Parameter, a_function, item, listed, missing, since
+from RattleReference.Prelude use
+    Bool, List, Outcome, Result, Text, [], accepted, all, any, are_distinct, false, filter_map,
+    is_empty, map, none, not, pure, refused, require, same_text, some, text, true, ℕ, ◌&&◌,
+    ◌++◌ as ◌+++◌, ◌>>=◌, ◌>>◌, ◌∷◌
+from RattleReference.Program.Crates use compile_crate_for, main_id
+from RattleReference.Program.Linking use Compiled, no_crates
+use RattleReference.Types as T
+from native.Bool use ltb
+from native.List use get_or
+
+abbrev pub arm64 : Target
+arm64 = record Bare.arm64 {
+  has_system_calls = true;
+  has_mapping = true;
+  has_threads = true;
+  has_thread_locals = false;
+}
+
+abbrev runtime_item : Item → Bool
+runtime_item it = elim it.kind [ a_function _ ↦ it.is_extern | _ ↦ false ]
+
+abbrev externs : Items → List Item
+externs items =
+    filter_map (λ it. elim (runtime_item it) [ true ↦ some it | false ↦ none ]) (listed items)
+
+-- The driver binds a fixed, integer-only ABI. Check it against the resolved
+-- declaration headers, never against source spelling or a guessed ordinal.
+abbrev abi_arg : T.Ty → Bool
+abi_arg (T.leaf (T.of_scalar (M.int M.u64))) = true
+abi_arg (T.leaf (T.of_scalar M.usize)) = true
+abi_arg _ = false
+
+abbrev abi_result : T.Ty → Bool
+abi_result (T.leaf T.of_tuple) = true
+abi_result ty = abi_arg ty
+
+abbrev valid_extern : Item → Bool
+valid_extern it = elim it.kind [
+  | a_function f ↦ elim f.body [
+    | missing ↦
+        it.is_extern
+        && is_empty it.visibility
+        && not it.is_unsafe
+        && not f.is_async
+        && is_empty it.generics.parameters
+        && all (λ (p : Parameter). abi_arg p.type) f.parameters
+        && abi_result f.result
+    | _ ↦ false
+  ]
+  | _ ↦ false
+]
+
+-- Local items nested in another function do not retain a public symbol in
+-- the reference Items index. Do not emit a nameless function or allow two
+-- functions in different modules to compete for the same worker symbol.
+abbrev code_names : Items → List Definition → List Text
+code_names items defs =
+    filter_map (elim [ of_code id _ ↦ some (item items id).name | _ ↦ none ]) defs
+
+abbrev pub frontend : Text → Text → Result Compiled
+frontend declarations source = do
+  let initial =
+      no_crates (record { max_type_depth = 128 })
+        (record { search_depth = 128; max_macro_depth = 128 })
+  let bare : Crate = record { name = text "core"; dependencies = []; files = [ ([], []) ] }
+  let runtime : Crate = record {
+    name = text "arm_runtime";
+    dependencies = [];
+    files = [ ([], declarations) ];
+  }
+  let input : Crate = record {
+    name = text "app";
+    dependencies = [ text "arm_runtime" ];
+    files = [ ([], text "use arm_runtime::*; " +++ source) ];
+  }
+  core ← compile_crate_for arm64 initial bare
+  rt ← compile_crate_for arm64 core runtime
+  require (is_empty rt.definitions) "the runtime crate may only declare external functions"
+  let imports = externs rt.items
+  require (all valid_extern imports)
+      "runtime declarations must be public safe monomorphic word functions"
+  app ← compile_crate_for arm64 rt input
+  let own = since rt.items.count app.items
+  require (not (any (λ (it : Item). it.is_extern) own))
+      "extern declarations are reserved for the runtime"
+  require (not (any (λ (it : Item). any (λ (ext : Item). same_text it.name ext.name) imports) own))
+      "application item shadows a runtime symbol"
+  let names = code_names app.items app.definitions
+  require (not (any is_empty names)) "an unnamed or nested function"
+  require (are_distinct same_text names) "ambiguous function symbol"
+  pure app
+
+abbrev pub lower : Text → Text → Outcome (ℕ × List Definition)
+lower declarations source =
+    elim ((frontend declarations source >>= λ program.
+    main_id program >>= λ entry. pure (entry, program.definitions))
+      tt) [ accepted (answer, _) ↦ accepted answer | refused why ↦ refused why ]
+
+-- Serialize a deliberately small set of MIR constructors. A missing case emits a
+-- rejection marker, never a default instruction. No source text enters assembly.
+abbrev digit : ℕ → String
+digit n = get_or [ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" ] (n % 10) ""
+
+abbrev digits : ℕ → ℕ → String
+digits zero _ = "!number"
+digits (suc budget) n = elim (ltb n 10) [
+  | true ↦ digit n
+  | false ↦ digits budget (n / 10) ++ digit n
+]
+
+abbrev dec : ℕ → String
+dec = digits 32
+
+abbrev words : List String → String
+words [] = ""
+words (h ∷ t) = h ++ (" " ++ words t)
+
+abbrev group : List String → String
+group xs = "( " ++ (words xs ++ ")")
+
+abbrev ty : M.Ty → String
+ty M.unit = "unit"
+ty M.bool = "bool"
+ty (M.int M.u8) = "u8"
+ty (M.int M.u16) = "u16"
+ty (M.int M.u32) = "u32"
+ty (M.int M.u64) = "u64"
+ty M.non_null = "slot"
+ty M.raw_pointer = "raw"
+ty M.usize = "word"
+-- Loops can reserve a local for a never-returning branch. Its number
+-- must survive, but reading, writing or passing it is forbidden.
+ty (M.generic _) = "opaque"
+ty _ = "!type"
+
+abbrev operand : M.Operand → String
+operand (M.copy i) = group [ "copy", dec i ]
+operand (M.constant t n) = group [ "const", ty t, dec n ]
+
+abbrev binary : M.BinaryOp → String
+binary (M.add M.strict) = "add"
+binary (M.sub M.strict) = "sub"
+binary (M.mul M.strict) = "mul"
+binary (M.div M.strict) = "div"
+binary (M.rem M.strict) = "rem"
+binary (M.shl M.strict) = "shl"
+binary (M.shr M.strict) = "shr"
+binary M.bit_and = "and"
+binary M.bit_or = "or"
+binary M.bit_xor = "xor"
+binary M.eq = "eq"
+binary M.ne = "ne"
+binary M.lt = "lt"
+binary M.le = "le"
+binary M.gt = "gt"
+binary M.ge = "ge"
+binary _ = "!operator"
+
+abbrev rhs : M.Rvalue → String
+rhs (M.operand x) = operand x
+rhs (M.binary op t x y) = group [ binary op, ty t, operand x, operand y ]
+rhs (M.unary M.not t x) = group [ "not", ty t, operand x ]
+rhs (M.cast a b x) = group [ "cast", ty a, ty b, operand x ]
+rhs (M.load (M.deref (M.copy i) t)) = group [ "load", dec i, ty t ]
+rhs _ = "!rvalue"
+
+abbrev body : M.Body → String
+body M.skip = ""
+body (M.seq (M.assign i x) rest) = words [ group [ "set", dec i, rhs x ], body rest ]
+body (M.seq (M.with_storage i t inner) rest) =
+    words [ group [ "storage", dec i, ty t, group [ body inner ] ], body rest ]
+body (M.seq (M.store (M.deref (M.copy i) t) x) rest) =
+    words [ group [ "store", dec i, ty t, operand x ], body rest ]
+body (M.seq (M.return x) rest) = words [ group [ "ret", operand x ], body rest ]
+body (M.seq (M.block inner) rest) = words [ group [ "block", body inner ], body rest ]
+body (M.seq (M.loop inner) rest) = words [ group [ "loop", body inner ], body rest ]
+body (M.seq (M.exit i) rest) = words [ group [ "exit", dec i ], body rest ]
+body (M.seq (M.cond x when_true when_false) rest) =
+    words
+      [ group [ "if", operand x, group [ body when_true ], group [ body when_false ] ], body rest ]
+body (M.seq (M.call i (M.function id []) args) rest) =
+    words [ group [ "call", dec i, dec id, group (map operand args) ], body rest ]
+body (M.seq M.unreachable rest) = words [ group [ "trap" ], body rest ]
+body _ = "!statement"
+
+abbrev symbol_digit : ℕ → String
+symbol_digit n = elim (ltb n 48) [
+  | true ↦ "!name"
+  | false ↦ elim (ltb n 58) [
+    | true ↦ digit (n - 48)
+    | false ↦ elim (ltb n 65) [
+      | true ↦ "!name"
+      | false ↦ elim (ltb n 91) [
+        | true ↦
+            get_or [ "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
+                "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z" ]
+              (n - 65) "!name"
+        | false ↦ elim (ltb n 97) [
+          | true ↦ get_or [ "!name", "!name", "!name", "!name", "_", "!name" ] (n - 91) "!name"
+          | false ↦
+              get_or [ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o",
+                  "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z" ]
+                (n - 97) "!name"
+        ]
+      ]
+    ]
+  ]
+]
+
+abbrev symbol : Text → String
+symbol [] = ""
+symbol (h ∷ t) = symbol_digit h ++ symbol t
+
+abbrev declared : T.Ty → String
+declared (T.leaf (T.of_scalar t)) = ty t
+declared (T.leaf T.of_tuple) = "unit"
+declared _ = "!type"
+
+abbrev external : Item → String
+external it = elim it.kind [
+  | a_function f ↦ elim f.body [
+    | missing ↦ group [ "extern", dec it.id, symbol it.name,
+        group (map (λ (p : Parameter). declared p.type) f.parameters), declared f.result ]
+    | _ ↦ "!body"
+  ]
+  | _ ↦ "!extern"
+]
+
+abbrev definition : Items → Definition → String
+definition items (of_code id f) = elim f.generics.parameter_count [
+  | zero ↦ group [ "fn", dec id, symbol (item items id).name, group (map ty f.parameters),
+      ty f.result, group (map ty f.variables), group [ body f.body ] ]
+  | _ ↦ "!generics"
+]
+definition _ _ = "!definition"
+
+abbrev output : Compiled → Result String
+output app = do
+  entry ← main_id app
+  pure (
+      group [ "program", dec entry,
+        group (map external (externs app.items) +++ map (definition app.items) app.definitions) ])
+
+abbrev pub emit : Text → Text → Outcome String
+emit declarations source = elim ((frontend declarations source >>= output) tt) [
+  | accepted (answer, _) ↦ accepted answer
+  | refused why ↦ refused why
+]

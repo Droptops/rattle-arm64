@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Logical API observations. Attempts are cumulative. A mapped process
+-- releases one page only after the last create attempt, before returning.
+-- Stuttering at every intermediate position includes arbitrary time in
+-- workers, waits, retries and joins. The timeline requires eventual exit.
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌≤◌
+use ManyJoinLink.Unmap as U
+from RattleArmProof.Fair use MayShow, prefix
+from RattleBehavior.Behavior use Behavior, Explanation, HangingCalls, Snapshot
+from RattleBehavior.Budget use new_threads, unmappings
+use RattleManyFair as Fair
+use RattleManyFair.Bridge as B
+use RattleManyFair.Observation as O
+from native.Bool use leb, leb-eq-true_iff
+from std.Bool use Bool, cond, true, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub allocated : O.Outcome → Bool
+allocated O.refused = false
+allocated _ = true
+
+abbrev pub terminal : ℕ → O.Outcome → Snapshot
+terminal n result = U.with_cleanup (allocated result) (O.final n result)
+
+pub count : (n : ℕ) (result : O.Outcome)
+    → (terminal n result).ledger.asked unmappings ≡ cond (allocated result) 1 0
+count _ O.refused = refl
+count _ (O.denied _) = refl
+count _ O.success = refl
+
+pub record Timeline (n : ℕ) (result : O.Outcome) : Type 0 where
+  pub level : ℕ → ℕ
+  pub initial : level 0 ≡ 0
+  pub forward : (i j : ℕ) → i ≤ j → level i ≤ level j
+  pub eventual : (t : ℕ) × O.stop n result ≤ level t
+  pub release : ℕ
+  pub all_attempted : suc (O.attempts n result) ≤ level release
+  pub before_exit : (t : ℕ) → O.stop n result ≤ level t → release ≤ t
+
+-- A timeline with an observation of the page release before exit.
+abbrev pub example : (n : ℕ) (result : O.Outcome) → Timeline n result
+example n result = record {
+  level = λ t. t;
+  initial = refl;
+  forward = λ _ _ h. h;
+  eventual = (O.stop n result, omega);
+  release = suc (O.attempts n result);
+  all_attempted = omega;
+  before_exit = λ _ h. omega only h;
+}
+
+mod _ (n : ℕ) (result : O.Outcome) (r : Timeline n result) where
+  abbrev pub raw : Behavior
+  raw t = O.canonical n result (r.level t)
+
+  abbrev released : ℕ → Bool
+  released t = cond (leb r.release t) (allocated result) false
+
+  abbrev pub observe : Behavior
+  observe t = U.with_cleanup (released t) (raw t)
+
+  pub at_exit : (t : ℕ) → O.stop n result ≤ r.level t → observe t ≡ terminal n result
+  at_exit t late =
+      let yes = (leb-eq-true_iff _ _).1 (r.before_exit t late) in
+      λ i. U.with_cleanup (cond (yes i) (allocated result) false) (B.done n result (r.level t) late i)
+
+  last_request : (l : ℕ) → suc (O.attempts n result) ≤ l
+      → (O.canonical n result l).ledger.asked new_threads ≡ O.attempts n result
+  last_request zero bad = absurd (omega only bad)
+  last_request (suc i) late =
+      let cases : (i ≡ O.attempts n result) ⊎ (O.stop n result ≤ suc i) =
+          omega only late in
+      elim cases [
+        | inl same ↦
+          ap (λ s. s.ledger.asked new_threads) (B.active n result i (omega only same)) ∙ same
+        | inr over ↦
+          ap (λ s. s.ledger.asked new_threads) (B.done n result (suc i) over)
+      ]
+
+  mod _ (positive : 0 < n) (allowed : O.admissible n result) where
+    permit : (t : ℕ) → (b : Bool) → leb r.release t ≡ b
+        → U.Possible (cond b (allocated result) false) (raw t)
+    permit _ false _ = tt
+    permit t true enough =
+        let late = (leb-eq-true_iff _ _).0 enough in
+        let same = last_request (r.level t)
+              (omega only (r.all_attempted, r.forward r.release t late)) in
+        let funded : (s : O.Outcome) (snap : Snapshot)
+              → snap.ledger.asked new_threads ≡ O.attempts n s
+              → U.Possible (allocated s) snap = elim [
+            | O.refused ↦ λ _ _. tt
+            | O.denied _ ↦ λ _ eq. omega only eq
+            | O.success ↦ λ _ eq. omega only (eq, positive)
+          ] in
+        funded result (raw t) same
+
+    pub explains : (hang : HangingCalls) → Explanation (B.src n) hang observe
+    explains hang =
+        let base = Fair.explain n positive result allowed hang raw r.level r.forward r.eventual
+              (λ _. refl) in
+        record {
+          run = base.run;
+          starts = base.starts;
+          is_fair = base.is_fair;
+          clock = base.clock;
+          never_goes_back = base.never_goes_back;
+          never_stops = base.never_stops;
+          explains = λ t. U.lift (B.src n) base.run (base.clock t) (raw t) (released t)
+              (permit t _ refl) (base.explains t);
+        }
+
+    pub shown : (t : ℕ) → MayShow (B.src n) (observe t)
+    shown = prefix (B.src n) (λ _ _. false) observe (explains λ _ _. false)

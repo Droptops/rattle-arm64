@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Replay any existing finite ManyJoin history as a fair interleaving.
+-- In particular there is a run for each refusal prefix and for success.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌≤◌, ◌<◌
+use ManyDrain.Machine as M
+use ManyDrain.Progress as P
+use ManyDrain.Link as L
+use ManyJoin as J
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {n : ℕ} where
+  record Prefix (s : M.State n) : Type 0 where
+    run : P.Run n
+    time : ℕ
+    fixed : (u : ℕ) → time ≤ u → run.state u ≡ s
+
+  boot : Prefix M.boot
+  boot = record {
+    run = record { state = λ _. M.boot; starts = refl; step = λ _. M.pause M.boot };
+    time = 0;
+    fixed = λ _ _. refl;
+  }
+
+  mod _ {s t : M.State n} (p : Prefix s) (m : M.Move n s t) where
+    abbrev state : ℕ → M.State n
+    state u = cond (leb (suc p.time) u) t (p.run.state u)
+
+    early : (u : ℕ) → u ≤ p.time → state u ≡ p.run.state u
+    early u h = rw ((leb-eq-false_iff _ _).1 (omega only h))
+
+    late : (u : ℕ) → suc p.time ≤ u → state u ≡ t
+    late u h = rw ((leb-eq-true_iff _ _).1 h)
+
+    step : (u : ℕ) → M.Step n (state u) (state (suc u))
+    step u =
+        let cases : (u < p.time) ⊎ (u ≡ p.time) ⊎ (p.time < u) = omega in
+        elim cases [
+          | inl lo ↦ rw (early u (omega only lo), early (suc u) (omega only lo)) (p.run.step u)
+          | inr (inl same) ↦
+            rw (early u (omega only same) ∙ p.fixed u (omega only same), late (suc u) (omega only same))
+              (M.act m)
+          | inr (inr hi) ↦ rw (late u hi, late (suc u) (omega only hi)) (M.pause t)
+        ]
+
+    extend : Prefix t
+    extend = record {
+      run = record { state = state; starts = early 0 omega ∙ p.run.starts; step = step };
+      time = suc p.time;
+      fixed = late;
+    }
+
+  replay : {s : J.Phase} {p : J.Pool} (h : J.Live n s p) → Prefix (M.busy s p h)
+  replay J.mapped = extend boot M.map
+  replay (J.created prev room) = extend (replay prev) (M.create prev room)
+  replay (J.refused prev room) = extend (replay prev) (M.refuse prev room)
+  replay (J.observed prev full seen lo hi) =
+      extend (replay prev) (M.observe prev full seen lo hi)
+  replay (J.added prev go) = extend (replay prev) (M.add prev go)
+  replay (J.woke prev go) = extend (replay prev) (M.wake prev go)
+  replay (J.returned prev go) = extend (replay prev) (M.retire prev go)
+  replay (J.joined prev go) = extend (replay prev) (M.join prev go)
+
+  whole : {rc : ℕ} {p : J.Pool} (h : J.Exit n rc p) → Prefix (M.stopped rc p h)
+  whole J.no_page = extend boot M.no_map
+  whole (J.unmapped live done) =
+      extend (extend (replay live) (M.release live done)) (M.exit (J.unmapped live done))
+
+pub record Example (n rc made : ℕ) : Type 0 where
+  pub run : P.Run n
+  pub fair : P.Fair run
+  pub time : ℕ
+  pub pool : J.Pool
+  pub grants : pool.made ≡ made
+  pub history : J.Exit n rc pool
+  pub exact : run.state time ≡ M.stopped rc pool history
+  pub checked : L.Total n run
+
+mod _ (n : ℕ) (positive : 0 < n) (small : n < J.limit) where
+  pub witness : (rc made : ℕ) {p : J.Pool} → p.made ≡ made → J.Exit n rc p → Example n rc made
+  witness rc made {p} count history =
+      let path = whole history in
+      let no_work : (u : ℕ) → path.time ≤ u → M.Enabled (path.run.state u) → ⊥ =
+            λ u late work. omega only (ap M.rank (path.fixed u late),
+                M.decrease n positive small work.1) in
+      let fair : P.Fair path.run = λ t. (t + path.time, omega,
+            λ work. absurd (no_work (t + path.time) omega work)) in
+      record {
+        run = path.run;
+        fair = fair;
+        time = path.time;
+        pool = p;
+        grants = count;
+        history = history;
+        exact = path.fixed path.time omega;
+        checked = L.total n positive small path.run fair;
+      }
+
+  pub no_page : Example n 1 0
+  no_page = witness 1 0 refl J.no_page
+
+  pub partial : (i : ℕ) → i < n → Example n 2 i
+  partial i early =
+      let (q, _, done, _, equal) = J.declined n small i early in
+      witness 2 i {p = q} (sym equal) done
+
+  pub success : Example n 42 n
+  success =
+      let (q, _, done, _, equal) = J.full n small positive in
+      witness 42 n {p = q} (sym equal) done

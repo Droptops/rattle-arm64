@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A family of strong executions for arbitrary worker assignments,
+-- value labels and any positive number of locations. One writer at
+-- each location initializes it. Thereafter every access is an RMW.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Nat use mod-lt, mod-add-mod, mod-eq-sub-mod, mod-eq_of_lt
+from std.Bool use Bool, true, false, cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ap, sym, ◌∙◌, ◌≡◌
+from GeneralMemory.Relations use Program, Arm, Strong, Event, R, W, Read, Fr, slot, none
+
+-- Consecutive occurrences of a residue are at least k slots apart.
+gap : (x y k : ℕ) → 0 < k → x < y → x % k ≡ y % k → x + k ≤ y
+gap x y k pos lt eq =
+    let bound = mod-lt x pos in
+    let add : x + (y - x) ≡ y = omega only lt in
+    let t = x % k + (y - x) in
+    let same : t % k ≡ x % k = mod-add-mod x k (y - x) ∙ ap (λ i. i % k) add ∙ sym eq in
+    let cases : (x + k ≤ y) ⊎ (t < k) ⊎ ((k ≤ t) × (t - k < k)) =
+          omega only (lt, bound) in
+    elim cases [
+      | inl le ↦ le
+      | inr (inl small) ↦ omega only (lt, same, mod-eq_of_lt small)
+      | inr (inr pair) ↦ omega only (lt, same, pair.0, mod-eq-sub-mod pair.0, mod-eq_of_lt pair.1)
+    ]
+
+abbrev time : Event → ℕ
+time (R i) = i + i
+time (W i) = i + i + 1
+
+abbrev ob : Event → Event → Bool
+ob x y = ltb (time x) (time y)
+
+goes : (x y : Event) → slot x < slot y → ob x y ≡ true
+goes (R i) (R j) lt = (ltb-eq-true_iff _ _).1 (omega only lt)
+goes (R i) (W j) lt = (ltb-eq-true_iff _ _).1 (omega only lt)
+goes (W i) (R j) lt = (ltb-eq-true_iff _ _).1 (omega only lt)
+goes (W i) (W j) lt = (ltb-eq-true_iff _ _).1 (omega only lt)
+
+mod _ (k steps : ℕ) (thread values : ℕ → ℕ) where
+  abbrev pub cyclic : Program
+  cyclic = record {
+      size = k + steps; owner = λ i. cond (ltb i k) i (k + thread i);
+      loc = λ i. i % k; reads = λ i. ltb (k - 1) i; writes = λ _. true;
+      acquire = λ _. true; rcpc = λ _. false; release = λ _. true;
+      returning = λ _. true; fence = λ _. none; src = λ i. i - k; rank = λ i. i;
+      stored = values; observed = λ i. values (i - k);
+  }
+
+  pub policy : Strong cyclic
+  policy = record { loads = λ _ _. refl; stores = λ _ _. refl }
+
+  mod _ (pos : 0 < k) where
+    initialized : (i : ℕ) → Read cyclic i → k ≤ i
+    initialized i r = omega only (pos, (ltb-eq-true_iff _ _).0 r.1)
+
+    previous : (i : ℕ) → Read cyclic i → i - k < i
+    previous i r = omega only (pos, initialized i r)
+
+    later : (i j : ℕ) → Fr cyclic i j → i ≤ j
+    later i j f = omega only
+        (initialized i f.0, gap (i - k) j k pos f.1.3 f.1.2)
+
+    pub allowed : Arm cyclic
+    allowed = record {
+        source = λ i r. (omega only r.0, refl);
+        location = λ i r. sym (mod-eq-sub-mod (initialized i r));
+        value = λ _ _. refl; unique = λ _ _ _ _ _ eq. eq; ob = ob;
+        external = λ x bad. omega only ((ltb-eq-true_iff _ _).0 bad);
+        trans = λ x y z a b. (ltb-eq-true_iff _ _).1 (omega only
+            ((ltb-eq-true_iff _ _).0 a, (ltb-eq-true_iff _ _).0 b));
+        aob = λ i _. (ltb-eq-true_iff _ _).1 omega;
+        bob = λ x y _ _ po _. goes x y po.1;
+        rfe = λ i r _. goes (W (i - k)) (R i) (previous i r);
+        coe_edge = λ i j co _. goes (W i) (W j) co.3;
+        fre = λ i j f _. (ltb-eq-true_iff _ _).1 (omega only (later i j f));
+        coRW = λ i r _ le. omega only (le, previous i r);
+        coWW = λ i j co po. omega only (co.3, po.1);
+        coWR = λ i j f po. omega only (later i j f, po.1);
+        atomic = λ i j _ f co. absurd (omega only (later i j f, co.3));
+    }

@@ -1,0 +1,73 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- RattleMachineTests.Run always starts a child at spawn. Use that same
+-- interpreter for every other step. This scheduler picks the other branch
+-- of the unmodified RattleMachine.Machine.StepBy relation at spawn.
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Operations use spawn
+from RattleDenotation.Platform use spawn_refused
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use awaken, is_asleep, no_steps, running, schedules, spawn_fails, wakes_up
+from RattleMachine.World use World
+from RattleMachineTests.Script use ForeignScripts, Script, op_script, tree_of
+from RattleMachineTests.Run use
+    Advances, Finishes, From, Schedule, ScriptCaller, ScriptState, ScriptThread, advance, after_step,
+    at_root, by_cases, callers_of, ends_turn, is_finished, live, over, state_of, thread_of, thread_present
+from native.Bool use eqb
+from native.List use drop, get_elem?, set
+from std.Bool use cond, false
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+mod _ (program : Program) (foreign : ForeignScripts program) where
+  mod _ (threads : List ScriptThread) (world : World) (me hint : ℕ) where
+    abbrev decline : (script : Script Value) (callers : List ScriptCaller)
+        → Advances program foreign threads world me hint (thread_of (script, callers))
+    decline (op_script (inl (spawn invocation size)) next) callers =
+        let moved : ScriptThread = (next false, callers) in
+        let later = set threads me moved in
+        let after = record world { trace = world.trace ++ [ spawn_refused size ] } in
+        some (live later after,
+          λ _.
+            at_root (λ before. From program foreign threads world me hint before
+                (running (map thread_of later) after)) _ (callers_of callers)
+              (rw (native.List.map-set thread_of threads me moved)
+                (spawn_fails invocation (λ b. tree_of (next b)) _)))
+    decline script callers = advance program foreign threads world me hint script callers
+
+  abbrev pub take_turn : (rest : Schedule → (state : ScriptState program foreign) → Finishes program foreign (state_of program foreign state))
+      → Schedule
+      → (threads : List ScriptThread) (world : World) (me hint : ℕ) (found : Option ScriptThread)
+      → (Unit {0} → get_elem? threads me ≡ found)
+      → Finishes program foreign (running (map thread_of threads) world)
+  take_turn _ _ _ _ _ _ none _ = none
+  take_turn rest schedule threads world me hint (some thread) present =
+      by_cases (is_asleep world me)
+        (λ asleep.
+          after_step program foreign {after = running (map thread_of threads) (awaken me world)}
+            (λ _. wakes_up _ world me (asleep tt)) (rest schedule (live threads (awaken me world))))
+        λ awake. elim (cond (eqb hint 1)
+            (decline threads world me hint thread.0 thread.1)
+            (advance program foreign threads world me hint thread.0 thread.1)) [
+          | some (after, proof) ↦
+              after_step program foreign {after = state_of program foreign after}
+                (λ _.
+                  schedules _ world me (thread_of thread)
+                    (thread_present threads me thread (present tt)) (awake tt) (proof tt))
+                (rest (cond (ends_turn program foreign thread.0) (drop 1 schedule) schedule) after)
+          | none ↦ elim schedule [
+            | [] ↦ none
+            | _ ∷ later ↦ cond (is_finished thread) (rest later (live threads world)) none
+          ]
+        ]
+
+  abbrev pub run : (fuel : ℕ) → Schedule → (state : ScriptState program foreign) → Finishes program foreign (state_of program foreign state)
+  run zero _ _ = none
+  run (suc _) _ (over outcome trace) = some ((outcome, trace), λ _. no_steps _)
+  run (suc fuel) schedule (live threads world) =
+      let turn = native.List.get_or schedule 0 (0, 0) in
+      take_turn (λ later state. run fuel later state) schedule threads world turn.0 turn.1 _
+        λ _. refl

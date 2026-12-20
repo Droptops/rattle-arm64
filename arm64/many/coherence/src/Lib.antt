@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The two shared instruction cases and publication in ManyArm.
+pub mod Cat
+pub mod Controls
+pub mod Relations
+use ManyCoherence.Relations as R
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌
+use ManyCoherence.Cat as C
+use ManyBlocks as A
+use ManyArm.Machine as M
+use RattleManyFair.Observation as O
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Nat use le_dest
+from std.Bool use cond, false, false≢true, true
+from std.Logic use ◌⊎◌
+from std.Path use refl, sym, subst, ap, ◌∙◌, ◌≡◌
+
+abbrev pub waiting : ℕ → M.Pool → M.State
+waiting n p = M.at (M.poll M.load) n p
+
+abbrev pub with_seen : M.Pool → ℕ → M.Pool
+with_seen p v = record p { seen = v }
+
+-- A finite sequence of enabled one-rank publication steps, at an
+-- LDAR boundary, with no issue to a different agent in between.
+pub data Publish (n : ℕ) : M.Pool → M.Pool → Type 0 where
+  stay : (p : M.Pool) → Publish n p p
+  advance : (p q : M.Pool) → p.seen < p.word
+      → M.step n O.success (waiting n p) (M.issue M.publish) ≡ waiting n (M.propagate p)
+      → Publish n (M.propagate p) q → Publish n p q
+
+publish : (n : ℕ) (p : M.Pool) → p.seen < p.word
+    → M.step n O.success (waiting n p) (M.issue M.publish) ≡ waiting n (M.propagate p)
+publish n p lt = ap (λ b. waiting n (cond b (M.propagate p) p))
+    ((ltb-eq-true_iff p.seen p.word).1 lt)
+
+steps : (n k : ℕ) (p : M.Pool) (target : ℕ) → p.seen + k ≡ target
+    → target ≤ p.word → Publish n p (with_seen p target)
+steps n zero p target eq _ =
+    subst (λ v. Publish n p (with_seen p v)) (omega only eq) (stay p)
+steps n (suc k) p target eq le =
+    let lt : p.seen < p.word = omega only (eq, le) in
+    advance p (with_seen p target) lt (publish n p lt)
+      (steps n k (M.propagate p) target (omega only eq) le)
+
+pub advance_to : (n : ℕ) (p : M.Pool) (target : ℕ)
+    → p.seen ≤ target → target ≤ p.word → Publish n p (with_seen p target)
+advance_to n p target lo hi =
+    let (k, eq) = le_dest lo in
+    steps n k p target eq hi
+
+-- The pool need not have created or scheduled every worker yet.
+-- Only the next co-ranked write and its enabling condition matter.
+abbrev pub Commit : ℕ → C.Trace → M.Pool → Type 0
+Commit n g p =
+    (C.old g p.word ≡ p.word) ×
+    (g.value (suc p.word) ≡ (M.inc p).word) ×
+    ((addr k : ℕ) → A.run (A.code n) (A.frame 37 addr k 0 0) 2 (C.old g p.word)
+        ≡ A.add addr p.word (M.inc p).word (A.frame 39 addr k p.word 1)) ×
+    ((pc : M.PC) (j : ℕ) (o : O.Outcome) → M.live pc ≡ true → p.word < p.made
+        → M.step n o (M.at pc j p) (M.issue M.add) ≡ M.at pc j (M.inc p))
+
+live_add : (n : ℕ) (p : M.Pool) (pc : M.PC) (j : ℕ) (o : O.Outcome)
+    → M.live pc ≡ true → p.word < p.made
+    → M.step n o (M.at pc j p) (M.issue M.add) ≡ M.at pc j (M.inc p)
+live_add n p pc j o alive lt = go pc alive
+  where
+    active : (x : M.PC)
+        → M.active_step n o x j p (M.issue M.add) ≡ M.at x j (M.inc p)
+    active x = ap (λ b. M.at x j (cond b (M.inc p) p)) ((ltb-eq-true_iff _ _).1 lt)
+    go : (x : M.PC) → M.live x ≡ true
+        → M.step n o (M.at x j p) (M.issue M.add) ≡ M.at x j (M.inc p)
+    go M.entry _ = active M.entry
+    go M.fork _ = active M.fork
+    go (M.poll m) _ = active (M.poll m)
+    go (M.finish rc) _ = active (M.finish rc)
+    go (M.stopped _) bad = absurd (false≢true bad)
+
+-- Read a selected write via the actual LDAR word, then match the
+-- CBNZ decision to the poll action. The instruction and Linux steps
+-- are separate observations, not an emulator for the syscall itself.
+abbrev pub Inspect : ℕ → C.Trace → ℕ → M.Pool → Type 0
+Inspect n g i p =
+    (p.seen ≡ C.seen g i) ×
+    ((addr a b : ℕ) → A.step (A.code n) (A.frame 24 addr 0 a b) (C.seen g i)
+        ≡ A.acquire addr p.seen (A.frame 25 addr 0 p.seen b)) ×
+    ((addr b : ℕ) → A.step (A.code n) (A.frame 25 addr 0 p.seen b) 0
+        ≡ cond (M.nonzero p.seen) (A.local (A.frame 34 addr 0 p.seen b))
+            (A.local (A.frame 26 addr 0 p.seen b))) ×
+    (M.step n O.success (waiting n p) (M.issue M.parent)
+        ≡ M.at (cond (M.nonzero p.seen) (M.finish 42) (M.poll M.compare)) n p)
+
+nonzero : (x : ℕ) → ltb 0 x ≡ M.nonzero x
+nonzero zero = refl
+nonzero (suc x) = (ltb-eq-true_iff _ _).1 omega
+
+-- The two observation rules assume the selected source has already
+-- entered the chosen co prefix. This commits to no particular timing
+-- of parent loads relative to workers or kernel transitions.
+pub record Counter (n : ℕ) (g : C.Trace) : Type 0 where
+  pub predecessor : (i : ℕ) → i < g.writers → g.source i ≡ i
+  pub nowrap : (i : ℕ) → i < g.writers → C.old g i + 1 < C.width
+  pub distinct : (i j : ℕ) → i < g.writers → j < g.writers → C.old g i ≡ C.old g j → i ≡ j
+  pub content : (i : ℕ) → i ≤ g.writers → g.value i ≡ i
+  pub origin : (j : ℕ) → j < g.loads → ((g.selected j ≡ 0) × (C.seen g j ≡ 0))
+      ⊎ ((i : ℕ) × (i < g.writers) × (g.selected j ≡ suc i) × (C.seen g j ≡ suc (C.old g i)))
+  pub bounded : (i : ℕ) → i < g.loads → C.seen g i ≤ g.writers
+  pub monotone : (i j : ℕ) → i < j → j < g.loads → C.seen g i ≤ C.seen g j
+  pub commit : (p : M.Pool) → p.word < g.writers → Commit n g p
+  pub first : (i : ℕ) (p : M.Pool) → i < g.loads → p.seen ≡ 0 → g.selected i ≤ p.word
+      → Publish n p (with_seen p (g.selected i)) × Inspect n g i (with_seen p (g.selected i))
+  pub later : (i j : ℕ) (p : M.Pool) → i < j → j < g.loads
+      → p.seen ≡ g.selected i → g.selected j ≤ p.word
+      → Publish n p (with_seen p (g.selected j)) × Inspect n g j (with_seen p (g.selected j))
+
+mod _ (n : ℕ) (g : C.Trace) (pos : 0 < n) (c : C.Conditions n g) where
+  blocks : A.Checked n
+  blocks = A.checked n pos c.small
+
+  commit : (p : M.Pool) → p.word < g.writers → Commit n g p
+  commit p lt =
+      let was = C.previous n g c p.word lt in
+      (was, C.contents n g c (suc p.word) lt,
+        (λ addr k. ap (A.run (A.code n) (A.frame 37 addr k 0 0) 2) was
+          ∙ blocks.increment addr k p.word (omega only (lt, c.count))),
+        live_add n p)
+
+  inspect : (i : ℕ) (p : M.Pool) → i < g.loads → Inspect n g i (with_seen p (g.selected i))
+  inspect i p ok =
+      let eq = C.read_value n g c i ok in
+      let le : g.selected i ≤ n = omega only (c.selected_in i ok, c.count) in
+      (sym eq,
+        (λ addr a b. ap (A.step (A.code n) (A.frame 24 addr 0 a b)) eq
+            ∙ blocks.load addr a b (g.selected i) le),
+        (λ addr b. blocks.test addr b (g.selected i) le
+            ∙ ap (λ flag. cond flag (A.local (A.frame 34 addr 0 (g.selected i) b))
+                (A.local (A.frame 26 addr 0 (g.selected i) b))) (nonzero (g.selected i))),
+        refl)
+
+  pub derive : Counter n g
+  derive = record {
+      predecessor = C.predecessor n g c; nowrap = C.no_wrap n g c;
+      distinct = C.distinct n g c; content = C.contents n g c;
+      origin = C.origin n g c; bounded = C.bounded n g c; monotone = C.monotone n g c;
+      commit = commit;
+      first = λ i p ok eq hi.
+          (advance_to n p (g.selected i) (omega only eq) hi, inspect i p ok);
+      later = λ i j p lt ok eq hi.
+          (advance_to n p (g.selected j) (omega only (eq, C.forward n g c i j lt ok)) hi,
+           inspect j p ok);
+  }
+
+pub from_fragment : (n : ℕ) (g : C.Trace) → 0 < n → R.Shape n g → R.Axioms g → Counter n g
+from_fragment n g pos s a = derive n g pos (R.project n g s a)

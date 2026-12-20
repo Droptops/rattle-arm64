@@ -1,0 +1,42 @@
+{
+  "name": "HeapArm",
+  "mounts": {
+    "RattleArm": "../../frontend",
+    "RattleReference": "../../../rattle/reference",
+    "Rattle.syntax.specs": "../../../rattle/reference/mounts/syntax",
+    "RattleLanguage": "../../../rattle/logic/semantics/language",
+    "RattleGuarantees": "../../../rattle/logic/guarantees",
+    "RattleTypeCheck": "../../../rattle/logic/guarantees/typecheck",
+    "RattleMachine": "../../../rattle/logic/semantics/machine",
+    "RattleDenotation": "../../../rattle/logic/semantics/denotation",
+    "RattleMemory": "../../../rattle/logic/semantics/memory",
+    "RattleTrees": "../../../rattle/logic/semantics/trees",
+    "RattleIntegers": "../../../rattle/logic/semantics/integers",
+    "std": "../../../antt/lib",
+    "native": "../../../antt/lib/native",
+    "RattleMachineTests": "../../../rattle/logic/semantics/machine/tests",
+    "RattleAssertions": "../../../rattle/logic/assertions",
+    "RattleContracts": "../../../rattle/logic/contracts",
+    "RattleDescriptions": "../../../rattle/logic/descriptions",
+    "RattleOwnership": "../../../rattle/logic/ownership",
+    "RattleSep": "../../../rattle/logic/sep",
+    "RattleSpecs": "../../../rattle/logic/specs",
+    "RattleStatements": "../../../rattle/logic/statements",
+    "RattleTypes": "../../../rattle/logic/types",
+    "RattleBehavior": "../../../rattle/compiler/backend/refinement/behavior",
+    "RattleLinuxInputs": "../../../rattle/logic/linux/inputs",
+    "RattleLinuxDescriptors": "../../../rattle/logic/linux/descriptors",
+    "RattleLinux": "../../../rattle/logic/linux/calls",
+    "RattleArmProof": "../../proof",
+    "RattleTriples": "../../../rattle/logic/triples",
+    "RattleArmLinux": "../frontend",
+    "RattleContractsTests": "../../../rattle/logic/contracts/tests",
+    "RattleHeapFair": "../heapfair",
+    "RattleArmLinuxProof": "../proof"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

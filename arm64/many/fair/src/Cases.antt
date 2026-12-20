@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Index into the separately checked refusals for a concrete worker count.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from RattleManyFair.Bridge use Witness
+from RattleManyFair.Observation use denied
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, ◌≡◌
+
+mod _ (n : ℕ) where
+  abbrev pub All : ℕ → Type 0
+  All zero = Unit
+  All (suc i) = Witness n (denied i) × All i
+
+  split : (i j : ℕ) → i < suc j → (i < j) ⊎ (j ≡ i)
+  split i j h = omega only h
+
+  pub pick : (max : ℕ) → All max → (i : ℕ) → i < max → Witness n (denied i)
+  pick zero _ _ bad = absurd (omega only bad)
+  pick (suc j) list i h = elim (split i j h) [
+    | inl lo ↦ pick j list.1 i lo
+    | inr eq ↦ subst (λ x. Witness n (denied x)) eq list.0
+  ]

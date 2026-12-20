@@ -1,0 +1,159 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- All hypotheses here are about one concrete transition, a boundary
+-- state, or a single frame slot. No relation depends on an execution.
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use Usage, usage_after
+use RattleInterleave.Scheduler as S
+from RattleLanguage.Options use all
+use RattleMachine.Fairness as F
+from RattleMachine.History use Message
+from RattleMachine.Machine use State, Step
+from RattleMachine.Thread use Thread
+use RattleRefinement.Clock as C
+use RattleRefinement.Invariant as I
+use RattleRefinement.Local as L
+from native.Bool use leb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+cases true = inl refl
+cases false = inr refl
+
+pub record Map {X : Type 0} (s : S.System X) : Type 1 where
+  pub Place : Type 0
+  pub boundary : X → Place
+  pub width : {x y : X} → s.Step x y → ℕ
+  pub view : {x y : X} → s.Step x y → ℕ → Place
+  pub first : {x y : X} (e : s.Step x y) → view e 0 ≡ boundary x
+  pub last : {x y : X} (e : s.Step x y) → view e (suc (width e)) ≡ boundary y
+  pub at : {x y : X} → s.Step x y → ℕ → ℕ
+  pub fits : {x y : X} (e : s.Step x y) (id : ℕ) → at e id ≤ width e
+  pub Frame : Type 0
+  pub state : Frame → State
+  pub used : Frame → Usage
+  pub shared : Place → Frame → Type 0
+  pub owns : ℕ → Place → Frame → Type 0
+  pub touches : {x y : X} → s.Step x y → ℕ → ℕ → Bool
+  pub update : {x y : X} → s.Step x y → ℕ → Frame → Frame
+
+mod _ {X : Type 0} {s : S.System X} (m : Map s) where
+  abbrev pub Good : m.Place → m.Frame → Type 0
+  Good a f = m.shared a f × ((id : ℕ) → m.owns id a f)
+
+  pub record Stable : Type 0 where
+    pub shared : {x y : X} (e : s.Step x y) (k : ℕ)
+        → k ≤ m.width e
+        → (f : m.Frame) → Good (m.view e k) f
+        → m.shared (m.view e (suc k)) (m.update e k f)
+    pub touched : {x y : X} (e : s.Step x y) (k : ℕ)
+        → k ≤ m.width e
+        → (f : m.Frame) → Good (m.view e k) f
+        → (id : ℕ) → m.touches e k id ≡ true
+        → m.owns id (m.view e (suc k)) (m.update e k f)
+    pub framed : {x y : X} (e : s.Step x y) (k : ℕ)
+        → k ≤ m.width e
+        → (f : m.Frame) → m.shared (m.view e k) f
+        → (id : ℕ) → m.touches e k id ≡ false
+        → m.owns id (m.view e k) f
+        → m.owns id (m.view e (suc k)) (m.update e k f)
+
+  pub preserve :
+      Stable
+      → {x y : X} (e : s.Step x y) (k : ℕ) → k ≤ m.width e
+      → (f : m.Frame) → Good (m.view e k) f
+      → Good (m.view e (suc k)) (m.update e k f)
+  preserve stable e k fit f h = (stable.shared e k fit f h,
+      λ id. elim (cases (m.touches e k id)) [
+        | inl hit ↦ stable.touched e k fit f h id hit
+        | inr miss ↦ stable.framed e k fit f h.0 id miss (h.1 id)
+      ])
+
+  pub record Match (p : S.Policy s) (src : R.Source) (hang : R.HangingCalls)
+      (snapshot : X → R.Snapshot) (start : X) : Type 0 where
+    pub seed : m.Frame
+    pub starts : R.StartsIn src (m.state seed)
+    pub free : m.used seed ≡ λ _. 0
+    pub initial : Good (m.boundary start) seed
+    pub stable : Stable
+    pub inspect : (x : X) (f : m.Frame)
+        → Good (m.boundary x) f
+        → L.Matches src (m.state f) (m.used f) (snapshot x)
+    pub emit : {x y : X} (e : s.Step x y) (k : ℕ)
+        → k ≤ m.width e
+        → (f : m.Frame) → Good (m.view e k) f
+        → (a : Step src.program (m.state f) (m.state (m.update e k f))) × (m.used (m.update e k f)
+            ≡ usage_after src.config (F.mover a) (m.used f))
+          × ((id : ℕ)
+              → k ≡ m.at e id
+              → p.served e id ≡ true
+              → F.is_runnable (F.in_calls hang) (m.state f) id ≡ true
+              → (thread : Thread) × F.mover a ≡ some (id, thread))
+          × ((cutoff : ℕ)
+              → p.clear x cutoff ≡ true
+              → all (λ (w : Message). leb cutoff w.access) (F.missed_writes a) ≡ true)
+
+mod _ {X : Type 0} {s : S.System X} {m : Map s} {p : S.Policy s} {src : R.Source}
+    {hang : R.HangingCalls} {snapshot : X → R.Snapshot} {start : X}
+    (sim : Match m p src hang snapshot start) (r : S.Run s start) where
+  abbrev width : ℕ → ℕ
+  width t = m.width (r.step t)
+
+  abbrev view : C.Point → m.Place
+  view pt = m.view (r.step pt.tick) pt.slot
+
+  pub next : (pt : C.Point)
+      → C.fits width pt
+      → m.view (r.step pt.tick) (suc pt.slot) ≡ view (C.next width pt)
+  next pt fit = elim (cases (ltb pt.slot (width pt.tick))) [
+    | inl hit ↦ sym (ap view (C.within width pt.tick pt.slot ((ltb-eq-true_iff _ _).0 hit)))
+    | inr miss ↦ finish (omega only (fit, (ltb-eq-false_iff _ _).0 miss))
+  ]
+    where
+      finish :
+          pt.slot ≡ width pt.tick → m.view (r.step pt.tick) (suc pt.slot) ≡ view (C.next width pt)
+      finish eq =
+          ap (λ k. m.view (r.step pt.tick) (suc k)) eq
+          ∙ m.last (r.step pt.tick)
+          ∙ sym (m.first (r.step (suc pt.tick)))
+          ∙ sym (ap view (ap (λ k. C.next width (C.at pt.tick k)) eq ∙ C.end width pt.tick))
+
+  abbrev pub model : I.Model src hang λ t. snapshot (r.state t)
+  model = record {
+    width = width;
+    events = record {
+      service = λ pt id. (pt.slot ≡ m.at (r.step pt.tick) id) × p.served (r.step pt.tick) id ≡ true;
+      visible = λ pt k. p.clear (r.state pt.tick) k ≡ true;
+    };
+    Frame = m.Frame;
+    state = m.state;
+    used = m.used;
+    good = λ pt. Good m (view pt);
+    seed = sim.seed;
+    starts = sim.starts;
+    free = sim.free;
+    initial =
+        subst (λ a. Good m a sim.seed) (sym (m.first (r.step 0) ∙ ap m.boundary r.starts))
+          sim.initial;
+    update = λ pt. m.update (r.step pt.tick) pt.slot;
+    preserves = λ pt fit f h.
+        subst (λ a. Good m a (m.update (r.step pt.tick) pt.slot f)) (next pt fit)
+          (preserve m sim.stable (r.step pt.tick) pt.slot fit f h);
+    local = λ pt fit f h.
+        let (a, charged, service, visible) = sim.emit (r.step pt.tick) pt.slot fit f h in
+        (a, charged, λ id event. service id event.0 event.1, visible);
+    inspect = λ t f h. sim.inspect (r.state t) f (subst (λ a. Good m a f) (m.first (r.step t)) h);
+  }
+
+  pub recurs : S.Law p → S.Fair r → S.Alive r → I.Recurs model
+  recurs law fair alive = record {
+    threads = λ id t.
+        let (u, late, service) = S.eventually r p law alive (S.thread id) fair t in
+        (C.at u (m.at (r.step u) id), late, m.fits (r.step u) id, (refl, service));
+    writes = λ k.
+        let (u, late, clear) = S.eventually r p law alive (S.visibility k) fair 0 in
+        (u, λ pt le _. S.persistent r p law k u pt.tick le clear);
+  }

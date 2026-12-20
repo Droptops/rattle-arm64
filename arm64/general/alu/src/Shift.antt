@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- CMP X10,#64; B.CS; LSLV or LSRV. The shift instruction sees just
+-- six low bits. The preceding guard checks the entire unsigned amount.
+from ArmALU.Arithmetic use fits
+from ArmALU.Branch use Near
+from ArmALU.Execute use Correct, jump, limit, next, observe, taken, value
+use ArmTranslation.Layout as A
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from RattleIntegers.Integer use difference, pos
+use RattleLanguage.Syntax as M
+use RattleLanguage.Value as V
+from native.Bool use leb, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (link : A.Link) (pc ret : ℕ) (exits : List ℕ) (x y : ℕ) (hx : x < limit) (hy : y < limit)
+    (near : Near (pc + 1) link.trap) where
+  guard : (a b : ℕ)
+      → (y < 64 → a ≡ b)
+      → cond (leb 64 y) (jump link.trap) (next a)
+        ≡ observe link.trap (cond (ltb y 64) (some (value b)) none)
+  guard a b same = test (ltb y 64) refl
+    where
+      test : (ok : Bool)
+          → ltb y 64 ≡ ok
+          → cond (leb 64 y) (jump link.trap) (next a)
+            ≡ observe link.trap (cond ok (some (value b)) none)
+      test true h =
+          let clear : leb 64 y ≡ false = grind_qf in
+          ap (λ c. cond c (jump link.trap) (next a)) clear
+          ∙ ap next (same ((ltb-eq-true_iff _ _).0 h))
+      test false h =
+          let set : leb 64 y ≡ true = grind_qf in ap (λ c. cond c (jump link.trap) (next a)) set
+
+  pub left : Correct link (M.shl M.strict) pc ret exits x y
+  left =
+      let z = (x * 2 ^ y) % limit in
+      let ok = fits z (mod-lt (x * 2 ^ y) omega) in
+      let same = ap (λ b. cond b (pos z) (difference z limit)) ok in
+      taken 2 (pc + 1) link.trap omega near (leb 64 y) ((x * 2 ^ (y % 64)) % limit)
+      ∙ guard ((x * 2 ^ (y % 64)) % limit) z
+          (λ legal. ap (λ i. (x * 2 ^ i) % limit) (mod-eq_of_lt legal))
+      ∙ sym (ap (λ v. observe link.trap (cond (ltb y 64) (some (V.int M.u64 v)) none)) same)
+
+  pub right : Correct link (M.shr M.strict) pc ret exits x y
+  right =
+      taken 2 (pc + 1) link.trap omega near (leb 64 y) (x / 2 ^ (y % 64))
+      ∙ guard (x / 2 ^ (y % 64)) (x / 2 ^ y) λ legal. ap (λ i. x / 2 ^ i) (mod-eq_of_lt legal)

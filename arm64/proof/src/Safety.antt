@@ -1,0 +1,64 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from compiler/backend/refinement/linux/specs/Lemmas/Claim.antt.
+-- Every finite ending must admit an upstream observation, for every initial
+-- placement. No fairness assumption or successful sample execution is needed.
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleArm use arm64
+use RattleArmProof.Direct as Direct
+from RattleArmProof.Fair use source
+use RattleArmProof.Separation as Separation
+from RattleArmProof.Typed use code, limits
+from RattleBehavior.Behavior use
+    IsSafe, Shows, Status, as_loaded, exited, has_aborted, has_exited, has_returned
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Platform use Event, calls_in
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Guarantee use Claim, IsCorrect, MayEndAs, main_call
+from RattleLinux.SystemCalls use linux_calls
+from RattleMachine.Machine use Outcome, Starts, aborted, faulted, halted, returned, stopped
+from RattleReference.Encoding.BuiltIn use Definition
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ∥∥₁_map
+from std.Option use none
+from std.Path use ap, subst, ◌∙◌, ◌≡◌
+
+-- MayEndAs excludes faults, constrains returned values to bytes, and gives
+-- the last request and its exact argument for an explicit exit system call.
+can_show : (claim : Claim {0, 0}) (outcome : Outcome) (trace : List Event)
+    → MayEndAs claim outcome trace
+    → (status : Status) × (shown : List Event) × Shows (halted outcome trace) status shown
+can_show _ (returned _) trace it = (exited it.0, calls_in trace,
+    subst (λ value. Shows (halted (returned value) trace) (exited it.0) (calls_in trace)) it.2
+      has_returned)
+can_show _ stopped _ it = (exited (it.2 % 256), calls_in it.0,
+    subst (λ trace. Shows (halted stopped trace) (exited (it.2 % 256)) (calls_in it.0))
+      (ap (λ last. it.0 ++ [ last ]) it.4.is_it ∙ it.3)
+      (has_exited it.0 it.4.thread it.4.request it.4.arguments))
+can_show _ (aborted _) _ _ = (_, _, has_aborted)
+can_show _ faulted _ never = absurd never.lower
+
+pub safe : (p : Program) (entry : ℕ) (cfg : RuntimeConfig)
+    → cfg.inputs ≡ none
+    → {claim : Claim {0, 0}} → IsCorrect p entry claim
+    → IsSafe (source p entry cfg)
+safe p entry cfg no_input {claim} correct outcome trace (first, starts, steps) =
+    let same : as_loaded cfg p ≡ p = λ i. as_loaded (record cfg { inputs = no_input i }) p in
+    let initial = subst (λ program. Starts program (main_call entry) first) same starts in
+    ∥∥₁_map (correct.ends_well outcome trace (first, initial, steps)) (can_show claim outcome trace)
+
+mod _ (defs : List Definition) (entry value : ℕ) (cfg : RuntimeConfig)
+    (no_input : cfg.inputs ≡ none) where
+  abbrev program : Program
+  program = link arm64 limits linux_calls [ code defs ]
+
+  pub direct : Direct.Verified defs entry value → IsSafe (source program entry cfg)
+  direct verified =
+      safe program entry cfg no_input
+        (verified.correct.given verified.correct.starts.0 verified.correct.starts.1)
+
+  pub separation : Separation.Verified defs entry value → IsSafe (source program entry cfg)
+  separation verified =
+      safe program entry cfg no_input
+        (verified.correct.given verified.correct.starts.0 verified.correct.starts.1)

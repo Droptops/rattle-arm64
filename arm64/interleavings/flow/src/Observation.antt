@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Derive all resource and status observations from the invariant.
+from Prim.Native.Nat use ℕ, suc, ◌≤◌, ◌<◌
+use ManyArm.Machine as M
+use ArmFlow.Schedule as S
+use ArmFlow.Step as T
+use ManyArm.Invariant as I
+use ManyArm.Platform as P
+from ManyArm.Machine use PC, entry, fork, poll, finish, stopped, State
+use RattleManyFair as F
+use RattleManyFair.Observation as O
+use RattleManyFair.Bridge as W
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+from RattleLinuxDescriptors.Table use Descriptors, IsRunFrom
+from std.Path use refl, sym, subst, ◌∙◌, ◌≡◌
+
+grants : (n : ℕ) (o : O.Outcome) → O.admissible n o
+    → (M.grants n o ≤ n) × (M.grants n o ≤ O.attempts n o)
+grants _ O.refused _ = (omega, omega)
+grants _ (O.denied _) h = (omega only h, omega)
+grants _ O.success _ = (omega, omega)
+
+pub record Facts (n : ℕ) (o : O.Outcome) (pc : PC) (j c : ℕ) : Type 0 where
+  pub resource : c ≤ j
+  pub width : c ≤ n
+  pub allocated : 0 < c → I.mapped o
+  pub observation : M.view o pc j ≡ O.canonical n o (M.stage pc j)
+
+mapped : (n : ℕ) (o : O.Outcome) (c : ℕ) → c ≡ M.grants n o → 0 < c → I.mapped o
+mapped _ O.refused _ eq h = absurd (omega only (eq, h))
+mapped _ (O.denied _) _ _ _ = tt
+mapped _ O.success _ _ _ = tt
+
+pub facts : (n : ℕ) (o : O.Outcome) → O.admissible n o → (pc : PC) (j c : ℕ)
+    → I.position n o pc j c → Facts n o pc j c
+facts _ _ _ entry j c h = record {
+  resource = omega only h.1; width = omega only h.1;
+  allocated = λ bad. absurd (omega only (h.1, bad)); observation = refl;
+}
+facts n o valid fork j c h = record {
+  resource = omega only h.0; width = omega only h.1; allocated = λ _. h.3;
+  observation = sym (W.active n o j (omega only (h.0, h.2, (grants n o valid).1)));
+}
+facts n O.refused _ (poll _) _ _ h = cc only h.2
+facts n (O.denied _) _ (poll _) _ _ h = cc only h.2
+facts n O.success _ (poll _) j c h = record {
+  resource = omega only (h.0, h.1); width = omega only h.1; allocated = λ _. tt;
+  observation = sym (W.active n O.success j (omega only h.0));
+}
+facts n o valid (finish rc) j c h = record {
+  resource = omega only (h.0, h.1, (grants n o valid).1);
+  width = omega only (h.1, (grants n o valid).0);
+  allocated = mapped n o c h.1;
+  observation = sym (W.active n o j (omega only h.0));
+}
+facts n o valid (stopped rc) j c h = record {
+  resource = omega only (h.0, h.1, (grants n o valid).1);
+  width = omega only (h.1, (grants n o valid).0);
+  allocated = mapped n o c h.1;
+  observation =
+      let eq : O.snapshot o j (R.exited rc) ≡ O.final n o =
+          λ i. O.snapshot o (h.0 i) (R.exited (h.2 i)) in
+      eq ∙ sym (W.done n o (suc (suc j)) (omega only h.0));
+}
+
+abbrev pub behavior : (n : ℕ) → (o : O.Outcome) → T.Run n o → R.Behavior
+behavior n o r t = M.observe o (S.state n o r t)
+
+mod _ (n : ℕ) (pos : 0 < n) (o : O.Outcome) (valid : O.admissible n o) (r : T.Run n o) where
+  abbrev now : ℕ → State
+  now = S.state n o r
+
+  abbrev ok : (t : ℕ) → I.Good n o (now t)
+  ok = S.holds n o r pos valid
+
+  pub known : (t : ℕ) → Facts n o (now t).pc (now t).calls (now t).pool.made
+  known t = facts n o valid (now t).pc (now t).calls (now t).pool.made (ok t).where_at
+
+  pub bounds : n < 4294967296 → (t : ℕ) → P.bounds n (now t).pool
+  bounds small t =
+      let w = (ok t).workers in
+      let le = (known t).width in
+      (le, omega only (le, w.writes, w.reads), omega only (le, w.writes, small),
+        λ earlier. omega only (le, earlier))
+
+  pub waited : (t : ℕ) → P.waited o (now t)
+  waited t = ((known t).resource, (ok t).workers, (ok t).queue, (known t).allocated,
+    λ entry_pc.
+      let at_start = subst (λ pc. I.position n o pc (now t).calls (now t).pool.made)
+          entry_pc (ok t).where_at in
+      (at_start.1, omega only (at_start.1, (ok t).workers.writes)))
+
+  pub matches : (t : ℕ) → behavior n o r t ≡ O.canonical n o (S.phase n o r t)
+  matches t = (known t).observation
+
+  pub tables : (t : ℕ) (fds : Descriptors) → IsRunFrom fds (behavior n o r t).trace
+  tables t fds =
+      subst (λ s. IsRunFrom fds s.trace) (sym (matches t)) (O.silent n o (S.phase n o r t) fds)
+
+  pub prefix : (t : ℕ) → B.MayShow (W.src n) (behavior n o r t)
+  prefix t = subst (B.MayShow (W.src n)) (sym (matches t))
+      (F.may_show n pos o valid (S.phase n o r t))
+
+  pub explains : (hang : R.HangingCalls) → S.Fair n o r → S.Alive n o r
+      → R.Explanation (W.src n) hang (behavior n o r)
+  explains hang fair alive =
+      F.explain n pos o valid hang (behavior n o r) (S.phase n o r)
+        (S.monotone n o r pos valid) (S.eventual n o r pos valid alive fair) matches
+
+  pub terminal : S.Fair n o r → S.Alive n o r
+      → (u : ℕ) × ((t : ℕ) → u ≤ t → behavior n o r t ≡ O.final n o)
+  terminal fair alive =
+      let (u, done) = S.eventual n o r pos valid alive fair in
+      (u, λ t late. matches t ∙ W.done n o (S.phase n o r t)
+        (omega only (done, S.monotone n o r pos valid u t late)))

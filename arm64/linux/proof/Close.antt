@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Instantiate the all-input theorem with derived signatures from the
+-- complete Linux host on this same ARM target and prove a sample run.
+from RattleArmLinuxHost.Coverage {0} use read, write
+from RattleArmLinuxProof.Copy use HasIo, cat_is_correct, copying
+from RattleArmLinuxProof.Model use target
+from RattleArmLinuxProof.Calls use wrote_a
+from RattleArmProof.Typed use limits
+from RattleContracts.Main {0} use IsAdequate, main_call, program_for
+from RattleDenotation.Platform use Event, Exchange, requested, replied
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use Value
+from RattleLinux.Proofs use call_table
+from RattleLinux.SystemCalls use linux_calls
+from RattleMachine.Machine use MayEnd, returned
+from RattleMachineTests.Run use by_running
+from RattleMachineTests.Script use no_scripts
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+pub available : HasIo target linux_calls
+available = (read limits, write limits)
+
+pub copies : IsAdequate copying
+copies = cat_is_correct available
+
+abbrev first : Exchange
+first = record {
+  request = record { name = "read"; arguments = [ 0, 4096 ]; sent = [] };
+  received = [ [ 65 ] ]; result = pos 1;
+}
+
+abbrev eof : Exchange
+eof = record first { received = []; result = pos 0 }
+
+abbrev pub trace : List Event
+trace = [
+  requested 0 first.request, replied 0 first,
+  requested 0 wrote_a.request, replied 0 wrote_a,
+  requested 0 eof.request, replied 0 eof,
+]
+
+pub copied : MayEnd (program_for copying) (main_call copying)
+    (returned (Value.int u8 (pos 0))) trace
+unfolding call_table
+copied = by_running (program_for copying) (no_scripts (program_for copying)) (main_call copying)
+    [ (0, 0), (0, 65) ] (returned (Value.int u8 (pos 0)), trace) refl

@@ -1,0 +1,319 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from the atomic protocol in RattleContractsTests.Async.Executor.Proof,
+-- the detached entry rule of Io.Detached, and the upstream mapping rules.
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌<◌
+from RattleManyMir.Program use a_byte, child, functions, parent, launch
+from RattleArmLinuxProof.Model use target
+from RattleArmLinuxProof.Link use known
+from RattleArmLinuxProof.Counter use with_linux
+from RattleAssertions.Assertion {0} use Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use truth
+from RattleAssertions.Shares use whole
+from RattleContracts.AtomicSteps {0} use
+    HasAtomics, a_load, a_store, atomic_u32, on_word, trading, u32_is_atomic, word_waiter
+from RattleContracts.Crate {0} use Crate, Implements, Proved, Sees, crate, declares, known_from, no_exports
+from RattleContracts.Main {0} use Executable, ExecutableProof, InExecutable, IsAdequate
+from RattleContracts.Steps {0, 0} use implementing, implementing_spec, leaving, thread_is_free
+from RattleContracts.Theorem {0} use apart_where, no_more, ◌&◌
+from RattleContractsTests.Io.Detached {0} use detached_spec, spawn_detached
+from RattleContractsTests.Support.Harness {0} use portable, passes, plain_main, plain_proof
+from RattleContractsTests.Threads.Levels.Protocol {0} use flag_is_number, four_bytes, has_ledger
+from RattleIntegers.Integer use magnitude, pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Syntax use Arms, Body, Operand, arm, switch, u32, u8, skip
+from RattleLanguage.Options use is_some
+from RattleSep.Statements.Control {0} use Activation, Stack, before_body, in_function
+from RattleSep.Statements.Rules {0} use switch_rule, HasValues, knows_fewer
+from RattleSep.Statements.Symbolic use Assigned, operand_in
+from RattleSpecs.Proofs.SepScript {0} use Hypotheses
+from native.Bool use eqb
+from RattleLanguage.Target use address_space
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use to_bits, Callee, Pointer, Value, byte, no_provenance
+from RattleMachine.History use Message, View
+from RattleOwnership.Alive {0} use alive
+from RattleOwnership.Formula {0} use Formula, Row, ftrue
+from RattleOwnership.Formula.Binders use ftruth
+from RattleOwnership.Meaning {0} use mean
+from RattleOwnership.Place {0} use points
+from RattleOwnership.Proofs.Lifetime use ⊑_static
+from RattleOwnership.Setting {0} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Tokens use Token, entire
+from RattleOwnership.Values use IsPlace, Represents, raw_pointer_type, integer_of, int_type, layout_for
+from RattleOwnership.Word {0} use Cargo, fmessages, fword_for
+from RattleSep.Operations.Allocation {0} use Placed, map_pages_rule
+from RattleSep.Operations.Blocking {0} use wait_freely, wake_freely
+from RattleSep.Places.Runs {0} use each_cut
+from RattleSep.Places.Typing use bool_typed, int_typed, layout_is, raw_pointer_typed, unit_typed
+from RattleSep.State.Wait {0} use AreNumbers
+from RattleSep.Statements.Effects {0} use by_intrinsic, maps_pages, performing, pointing_to, starts_thread
+from RattleSep.Statements.Features use HasMapping, HasThreads
+from RattleSep.Statements.Rules {0} use argument
+from RattleSep.Statements.Scalars use space_at_least
+from RattleSep.Statements.Steps {0} use
+    After, At, Invariant, assigning, branching, comparing, finishing, looping_freely, receiving, repeating,
+    returning, rewriting, unchanging
+from RattleSep.Statements.Symbolic use directly
+from RattleSpecs.Contract {0} use the_logic
+from RattleSpecs.Exports.OneTriple {0} use one_triple_each
+from RattleSpecs.Forms.Picking {0, 0} use Contract, row_of
+from RattleSpecs.Proofs.SepAssertion {0} use
+    add_emp, alone, along, first, forget, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, for_each_beside, give
+from RattleSpecs.Proofs.SepScript {0} use entailed, have, update, ◌>>=◌, ◌>>◌
+from RattleSpecs.Steps {0, 0} use on_thread
+from RattleTriples.Fold use Fold, partial_fold
+from RattleTriples.Locations use offset_by
+from RattleTriples.Memory {0} use byte_at, bytes_at, obligations
+from RattleTypes.Rules.Words {0} use lend_word, word_for_twice
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A partial-correctness proof. No thread may panic.
+abbrev safe_fold : Fold
+safe_fold = record partial_fold { may_abort = false }
+
+-- Branch on the tested word. The assertion on the result of main does
+-- not need any approximation of the contents of the shared word.
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  cases_on_word : {X : Activation} {Γ : Hypotheses} {A : Assigned} {s : Stack}
+      {source : Operand} {key : ℕ} {body other : Body} {v : Value}
+      → operand_in A source ≡ some (int_type u32, v)
+      → After X Γ A (before_body body s)
+      → After X Γ A (before_body other s)
+      → At X Γ A (switch source (arm [ key ] body (Arms.otherwise other))) s
+  cases_on_word {X} {Γ} {A} {s} {key} {body} {other} {v} reads when_match otherwise =
+      let branch = eqb (to_bits u32 (integer_of v)) key in
+      let picked = λ (b : Bool).
+          cond (is_some (cond {A = Option ℕ} b (some key) none)) body other in
+      record { it = switch_rule u32 v (picked branch) reads refl
+          (elim branch as (λ b. After X Γ A (before_body (picked b) s)) [
+            | true ↦ when_match | false ↦ otherwise
+          ]).it }
+
+  -- When another spawn succeeds we no longer need its boolean result.
+  -- The page and function pointer are unchanged, and 'mine' remains shared.
+  discard_result : {X : Activation} {Γ : Hypotheses} {A kept : Assigned} (n : ℕ)
+      → After X Γ kept (before_body (launch n) in_function)
+      → HasValues A kept
+      → After X Γ A (before_body skip (before_body (launch n) in_function))
+  discard_result {kept} zero rest e = record {
+    it = record { it = λ begun l knows. rest.it.it begun l (knows_fewer kept e knows) };
+  }
+  discard_result {kept} (suc n) rest e = record {
+    it = record { it = λ begun l knows. rest.it.it begun l (knows_fewer kept e knows) };
+  }
+
+  mod _ {X : Activation} {Γ : Hypotheses} {A : Assigned} where
+    abbrev Next : ℕ → Type 2
+    Next n = After X Γ A (before_body (launch n) in_function)
+
+    many : (n : ℕ)
+        → Next 0
+        → ((i : ℕ) → Next i → Next (suc i))
+        → Next n
+    many zero done _ = done
+    many (suc n) done more = more n (many n done more)
+
+abbrev pub Result : Value → Type 0
+Result v = (a_byte 1 ≡ v) ⊎ ((a_byte 2 ≡ v) ⊎ (a_byte 42 ≡ v))
+
+mod _ (n : ℕ) where
+  abbrev contract : Contract
+  contract = record {
+    parameters = [];
+    result = int_type u8;
+    Ghost = Unit {0};
+    arguments = λ _. [];
+    fold = λ _. safe_fold;
+    during = λ _. [];
+    Suits = λ _ t. t.owes ≡ [];
+    pre = λ _. ftrue;
+    post = λ _ result. ftruth (Result result);
+  }
+
+  abbrev flag : Cargo
+  flag = record { passed = λ _. ftrue; kept = λ _. ftrue }
+
+  abbrev no_token : Token
+  no_token = record { lifetime = []; portions = λ _. entire }
+
+  abbrev signal : ⦃D : Declarations⦄ → Pointer → Formula
+  signal p = fword_for [] (int_type u32) p flag
+
+  pub data Declares ⦃D : Declarations⦄ : Callee → Row → Type 1 where
+    main_declared : Declares (record { id = 2; generic_args = [] }) (row_of contract)
+    child_declared : Declares (record { id = 3; generic_args = [] }) (detached_spec safe_fold signal)
+
+  abbrev app : Crate
+  app = crate (record no_exports { specs = one_triple_each Declares }) (functions n)
+
+  abbrev pub executable_at : Executable
+  executable_at = with_linux (portable (target, known.valid) [ app ] 2 (int_type u8) safe_fold Result)
+
+  abbrev zeros : Bytes
+  zeros _ = byte 0 no_provenance
+
+  mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+    always : emp ⊢ alive no_token
+    unfolding alive
+    always = itself
+
+    first_word : (same : S.declarations.target ≡ target)
+        → (p : Pointer) → Placed p 4096 S.declarations.target.page_size
+        → bytes_at whole p 4096 zeros ⊢ points (int_type u32) whole p (Value.int u32 (pos 0))
+    unfolding points bytes_at
+    first_word same p placed =
+        let layout : layout_for (int_type u32) ≡ int_layout target u32 =
+            layout_is _ _ refl ∙ ap (λ t. int_layout t u32) same in
+        let fits = placed.fits in
+        let aligned : p.address % 4096 ≡ 0 =
+            subst (λ t. p.address % t.page_size ≡ 0) same placed.aligned in
+        let here : IsPlace (int_type u32) p = record {
+          valid_target = S.valid_target;
+          has_layout = (int_typed u32 (pos 0) refl).has_layout;
+          aligned = subst (λ (l : Layout). p.address % l.align ≡ 0) (sym layout) omega;
+          not_null = placed.not_null;
+          in_space = subst (λ (l : Layout). p.address + l.size < address_space S.declarations.target)
+              (sym layout) omega;
+        } in
+        let it : Represents (int_type u32) p (Value.int u32 (pos 0)) zeros = record {
+          place = here;
+          typed = int_typed u32 (pos 0) refl;
+          decodes = ap (λ (l : Layout). l.decode zeros) layout;
+          are_bytes = λ _. refl;
+        } in
+        each_cut 4 4092 (λ i. byte_at whole (offset_by p i) (zeros i))
+        ⨾ first _
+        ⨾ along (λ n. bytes_at whole p n zeros) (sym four_bytes)
+        ⨾ choosing _ zeros (give it)
+
+    are_numbers : (p : Pointer) (start : View) (followed : Bool) (messages : List Message)
+        → mean (fmessages (int_type u32) p flag start followed messages)
+          ⊢ truth (AreNumbers messages)
+    are_numbers p start followed [] = give tt
+    are_numbers p start followed (m ∷ older) = for_each_beside _ _ λ z.
+        second _
+        ⨾ are_numbers p start m.is_update older
+        ⨾ for_each λ rest. give (flag_is_number z.2, rest)
+
+    mod _ ⦃threads : HasThreads⦄ (self : Sees app.exports) where
+      child_meets : Implements child [] (detached_spec safe_fold signal)
+      child_meets =
+          implementing_spec child [] (detached_spec safe_fold signal) (known_from self)
+            refl refl λ record { lower = z } arguments. do
+              e ← obtain "pre" itself
+              rewriting 0 refl (ap (λ values. argument values 0) e)
+              have [] [ "alive" ] always
+              _ ← on_word {found = [ (raw_pointer_type, Value.ptr z.1), (int_type u32, Value.int u32 (pos 42)) ]}
+                 {κ = []} flag no_token (λ _. alive no_token ∗ emp) "pre" [] "alive" refl
+                (a_store atomic_u32 refl (int_typed u32 (pos 42) refl)) refl ⊑_static itself
+                λ v w _ stored.
+                  trading _ _ _ flag false v w _ stored
+                    λ _. entailed (forget ⨾ add_emp ⨾ mono add_emp itself)
+              _ ← performing [] "woken" refl (by_intrinsic refl) (wake_freely z.1.address (some 1))
+              receiving refl refl unit_typed
+              returning refl
+              finishing [] itself
+
+      main_meets : ⦃mapping : HasMapping⦄ ⦃atomics : HasAtomics⦄
+          → S.declarations.target ≡ target
+          → Implements (parent n) [] (row_of contract)
+      main_meets same =
+          implementing (parent n) [] contract (known_from self) refl refl λ _ τ t lasts clear.
+            let space = space_at_least S.declarations.target in
+            performing [] "pages" refl maps_pages (map_pages_rule 4096) (elim [
+              | none ↦ do
+                receiving refl refl (raw_pointer_typed _ omega)
+                assigning refl
+                comparing refl
+                  (λ _. do returning refl; leaving [] refl (give (inl refl)))
+                  λ differs. absurd (differs refl)
+              | some p ↦ do
+                placed ← obtain "pages" itself
+                let typed = raw_pointer_typed p (omega placed.fits)
+                receiving refl refl typed
+                assigning refl
+                _ ← comparing refl λ is_null.
+                    let at_zero : p.address ≡ 0 = ap magnitude is_null in
+                    absurd (omega only (at_zero, placed.not_null))
+                have [ "pages" ] [ "word" ] (first _ ⨾ first_word same p placed)
+                have [] [ "nothing", "static" ] (add_emp ⨾ mono add_emp always)
+                update [ "word", "nothing", "static" ] [ "mine", "_" ]
+                    (lend_word emp no_token p _ flag u32_is_atomic)
+                entry ← pointing_to refl refl tt directly
+                many n
+                    (do
+                      let between : Invariant = record unchanging { holds = λ _. on_thread t }
+                      _ ← looping_freely (λ total. total) between (λ _. thread_is_free t clear) tt
+                          [ "thread" ] "thread" refl itself
+                      have [ "mine" ] [ "mine", "copy" ] (word_for_twice [] (int_type u32) p flag)
+                      start ← obtain "copy" itself
+                      let history = fmessages (int_type u32) p flag start false
+                      let waiter =
+                          word_waiter {κ = []} (int_type u32) p start history τ emp ⊑_static four_bytes
+                            (are_numbers p start false)
+                      have [ "alive" ] [ "alive" ] alone
+                      have [ "copy", "alive" ] [ "both" ] itself
+                      have [ "thread" ] [ "ambient", "debts" ]
+                          (mono itself (along (obligations t.id) clear))
+                      _ ← performing [ "both", "debts" ] "woken" refl (by_intrinsic refl)
+                            (wait_freely waiter 0 has_ledger refl)
+                      receiving refl refl unit_typed
+                      have [ "woken" ] [ "alive", "debts" ] itself
+                      have [ "ambient", "debts" ] [ "thread" ]
+                          (mono itself (along (obligations t.id) (sym clear)))
+                      have [ "mine" ] [ "mine", "copy" ] (word_for_twice [] (int_type u32) p flag)
+                      _ ← on_word {κ = []} flag τ (λ _. alive τ ∗ emp) "copy" [] "alive" refl
+                             (a_load atomic_u32 refl) refl ⊑_static itself
+                             λ v w _ wrote.
+                               trading _ _ _ flag true v w none wrote λ _. entailed (mono forget itself)
+                      have [ "alive" ] [ "alive" ] (first _)
+                      cases_on_word refl
+                        (do returning refl; leaving [] refl (give (inr (inr refl))))
+                        (repeating tt [ "thread" ] refl itself itself tt))
+                    λ i rest. do
+                      have [ "mine" ] [ "mine", "theirs" ] (word_for_twice [] (int_type u32) p flag)
+                      started ← performing [ "theirs" ] "answer" refl (starts_thread entry.1) (
+                          spawn_detached safe_fold signal p (declares self child_declared) tt typed)
+                      receiving refl refl (bool_typed started)
+                      branching refl (λ _. do
+                        have [ "answer" ] [] {ps = tt} forget
+                        discard_result i rest refl)
+                        λ _. do returning refl; leaving [] refl (give (inr (inl refl)))
+            ])
+
+      proved : ⦃mapping : HasMapping⦄ ⦃atomics : HasAtomics⦄
+          → S.declarations.target ≡ target
+          → Proved app
+      proved same _ _ main_declared = main_meets same
+      proved _ _ _ child_declared = child_meets
+
+  abbrev Needs : Declarations → Type 0
+  Needs D = HasMapping ⦃D = D⦄ × HasThreads ⦃D = D⦄ × HasAtomics ⦃D = D⦄ × (D.target ≡ target)
+
+  proof : ⦃R : Resources⦄ ⦃S : Setting⦄
+      → InExecutable executable_at → ExecutableProof executable_at
+  proof inside = plain_proof inside refl
+      (apart_where Needs
+          (subst Needs inside.declarations
+            (record { it = refl }, record { it = refl }, record { aligned = omega }, refl))
+          (inside.sees.0 & no_more)
+          λ R S _ met self.
+            let instance threads = met.0.1 in
+            let instance maps = met.0.0 in
+            let instance atomic = met.0.2 in
+            proved ⦃R = R⦄ ⦃S = S⦄ self met.0.3, tt)
+      (plain_main {c = contract} (declares inside.sees.0 main_declared)
+        (λ _. tt) (λ _. refl) (λ _. (refl, itself)) λ _ _. itself)
+
+  pub adequate_at : IsAdequate executable_at
+  adequate_at = passes executable_at (record { checks = refl; proof = λ ⦃R⦄ ⦃S⦄. proof })

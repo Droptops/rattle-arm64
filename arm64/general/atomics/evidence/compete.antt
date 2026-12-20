@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: Apache-2.0
+use GeneralAtomics as G
+use GeneralMemory as M
+use GeneralMemory.Relations as A
+use GeneralMemory.Order as O
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+abbrev body0 : List ℕ
+body0 = [ 0xa9bd7bfd, 0x910003fd, 0xf90013f5, 0xf00000f5, 0x910082a2, 0xa90153f3, 0xaa0003f3, 0xaa0103f4, 0x91002040, 0x97fffeb7, 0x350005a0, 0xd1001281, 0xd1000680, 0xf27df83f, 0xfa411800, 0x54000508, 0x9ad40a60, 0x9b14cc00, 0xb50004a0, 0xf94012a2, 0xb5000082, 0x14000022, 0xf9401042, 0xb4000402, 0xf9400043, 0xeb03027f, 0x54ffff83, 0xf9400444, 0xeb04029f, 0x54ffff28, 0xcb030263, 0xcb140084, 0xeb04007f, 0x54fffea8, 0xf100129f, 0x54000200, 0x540001a8, 0xf100069f, 0x540001e0, 0x48dffe73, 0x910082a0, 0x91002000, 0x97fffe9e, 0x35000180, 0xf94013f5, 0xaa1303e0, 0xa94153f3, 0xa8c37bfd, 0xd65f03c0, 0xc8dffe73, 0x17fffff6, 0x88dffe73, 0x17fffff4, 0x8dffe73, 0x17fffff2, 0x97fffef1 ]
+abbrev body1 : List ℕ
+body1 = [ 0xa9bd7bfd, 0x910003fd, 0xa9025bf5, 0xf00000f5, 0x910082a3, 0xaa0203f6, 0xa90153f3, 0xaa0003f3, 0xaa0103f4, 0x91002060, 0x97fffe7e, 0x35000580, 0xd1001281, 0xd1000680, 0xf27df83f, 0xfa411800, 0x540004e8, 0x9ad40a60, 0x9b14cc00, 0xb5000480, 0xf94012a3, 0xb5000083, 0x14000021, 0xf9401063, 0xb40003e3, 0xf9400064, 0xeb04027f, 0x54ffff83, 0xf9400465, 0xeb05029f, 0x54ffff28, 0xcb040264, 0xcb1400a5, 0xeb05009f, 0x54fffea8, 0xf100129f, 0x540001e0, 0x54000188, 0xf100069f, 0x540001c0, 0x489ffe76, 0x910082a0, 0x91002000, 0x97fffe65, 0x35000160, 0xa94153f3, 0xa9425bf5, 0xa8c37bfd, 0xd65f03c0, 0xc89ffe76, 0x17fffff7, 0x889ffe76, 0x17fffff5, 0x89ffe76, 0x17fffff3, 0x97fffeb9 ]
+abbrev body2 : List ℕ
+body2 = [ 0xa9bc7bfd, 0x910003fd, 0xa9025bf5, 0xf00000f5, 0x910082a4, 0xaa0203f6, 0xa90153f3, 0xaa0003f3, 0xaa0103f4, 0x91002080, 0xf9001bf7, 0xaa0303f7, 0x97fffe44, 0x350007c0, 0xd1001281, 0xd1000680, 0xf27df83f, 0xfa411800, 0x54000728, 0x9ad40a60, 0x9b14cc00, 0xb50006c0, 0xf94012a4, 0xb5000084, 0x14000033, 0xf9401084, 0xb4000624, 0xf9400085, 0xeb05027f, 0x54ffff83, 0xf9400486, 0xeb06029f, 0x54ffff28, 0xcb050265, 0xcb1400c6, 0xeb0600bf, 0x54fffea8, 0xf100129f, 0x54000320, 0x54000248, 0xf100069f, 0x54000380, 0xaa1303e2, 0x2a1703e1, 0x2a1603e0, 0x9400067f, 0x92403c13, 0x910082a0, 0x91002000, 0x97fffe27, 0x35000320, 0xa9425bf5, 0xaa1303e0, 0xa94153f3, 0xf9401bf7, 0xa8c47bfd, 0xd65f03c0, 0xaa1303e2, 0xaa1703e1, 0xaa1603e0, 0x94000690, 0xaa0003f3, 0x17fffff1, 0xaa1303e2, 0x2a1703e1, 0x2a1603e0, 0x9400067a, 0x2a0003f3, 0x17ffffeb, 0xaa1303e2, 0x2a1703e1, 0x2a1603e0, 0x94000654, 0x92401c13, 0x17ffffe5, 0x97fffe6d ]
+abbrev body3 : List ℕ
+body3 = [ 0xd503245f, 0xd00000f0, 0x39418210, 0x34000070, 0x8e0fc41, 0xd65f03c0, 0x53001c10, 0x85ffc40, 0x6b10001f, 0x54000061, 0x811fc41, 0x35ffff91, 0xd65f03c0 ]
+abbrev body4 : List ℕ
+body4 = [ 0xd503245f, 0xd00000f0, 0x39418210, 0x34000070, 0x48e0fc41, 0xd65f03c0, 0x53003c10, 0x485ffc40, 0x6b10001f, 0x54000061, 0x4811fc41, 0x35ffff91, 0xd65f03c0 ]
+abbrev body5 : List ℕ
+body5 = [ 0xd503245f, 0xd00000f0, 0x39418210, 0x34000070, 0x88e0fc41, 0xd65f03c0, 0x2a0003f0, 0x885ffc40, 0x6b10001f, 0x54000061, 0x8811fc41, 0x35ffff91, 0xd65f03c0 ]
+abbrev body6 : List ℕ
+body6 = [ 0xd503245f, 0xd00000f0, 0x39418210, 0x34000070, 0xc8e0fc41, 0xd65f03c0, 0xaa0003f0, 0xc85ffc40, 0xeb10001f, 0x54000061, 0xc811fc41, 0x35ffff91, 0xd65f03c0 ]
+abbrev site0 : G.Site
+site0 = record {
+    body = body0; start = 4288; index = 53;
+    helper = []; target = 0; flag = 0;
+    operation = G.load; width = 1;
+}
+proof0 : G.Checked site0
+proof0 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site1 : G.Site
+site1 = record {
+    body = body0; start = 4288; index = 39;
+    helper = []; target = 0; flag = 0;
+    operation = G.load; width = 2;
+}
+proof1 : G.Checked site1
+proof1 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site2 : G.Site
+site2 = record {
+    body = body0; start = 4288; index = 51;
+    helper = []; target = 0; flag = 0;
+    operation = G.load; width = 4;
+}
+proof2 : G.Checked site2
+proof2 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site3 : G.Site
+site3 = record {
+    body = body0; start = 4288; index = 49;
+    helper = []; target = 0; flag = 0;
+    operation = G.load; width = 8;
+}
+proof3 : G.Checked site3
+proof3 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site4 : G.Site
+site4 = record {
+    body = body1; start = 4512; index = 53;
+    helper = []; target = 0; flag = 0;
+    operation = G.store; width = 1;
+}
+proof4 : G.Checked site4
+proof4 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site5 : G.Site
+site5 = record {
+    body = body1; start = 4512; index = 40;
+    helper = []; target = 0; flag = 0;
+    operation = G.store; width = 2;
+}
+proof5 : G.Checked site5
+proof5 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site6 : G.Site
+site6 = record {
+    body = body1; start = 4512; index = 51;
+    helper = []; target = 0; flag = 0;
+    operation = G.store; width = 4;
+}
+proof6 : G.Checked site6
+proof6 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site7 : G.Site
+site7 = record {
+    body = body1; start = 4512; index = 49;
+    helper = []; target = 0; flag = 0;
+    operation = G.store; width = 8;
+}
+proof7 : G.Checked site7
+proof7 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site8 : G.Site
+site8 = record {
+    body = body2; start = 4736; index = 72;
+    helper = body3; target = 11504; flag = 131168;
+    operation = G.cas; width = 1;
+}
+proof8 : G.Checked site8
+proof8 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site9 : G.Site
+site9 = record {
+    body = body2; start = 4736; index = 45;
+    helper = body4; target = 11568; flag = 131168;
+    operation = G.cas; width = 2;
+}
+proof9 : G.Checked site9
+proof9 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site10 : G.Site
+site10 = record {
+    body = body2; start = 4736; index = 66;
+    helper = body5; target = 11632; flag = 131168;
+    operation = G.cas; width = 4;
+}
+proof10 : G.Checked site10
+proof10 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev site11 : G.Site
+site11 = record {
+    body = body2; start = 4736; index = 60;
+    helper = body6; target = 11696; flag = 131168;
+    operation = G.cas; width = 8;
+}
+proof11 : G.Checked site11
+proof11 = record { site = refl; exact = refl; size = refl; acquire = refl; release = refl }
+
+abbrev pub sites : List G.Site
+sites = [ site0, site1, site2, site3, site4, site5, site6, site7, site8, site9, site10, site11 ]
+pub checked : G.CheckedAll sites
+checked = G.more site0 proof0 (G.more site1 proof1 (G.more site2 proof2 (G.more site3 proof3 (G.more site4 proof4 (G.more site5 proof5 (G.more site6 proof6 (G.more site7 proof7 (G.more site8 proof8 (G.more site9 proof9 (G.more site10 proof10 (G.more site11 proof11 (G.empty))))))))))))
+mod _ (t : G.Trace sites) (g : A.Arm (G.program t)) where
+  pub serial : M.Serial (G.program t) (O.height (G.program t) g)
+  serial = G.serial t checked g
+
+  pub winner : (seed : ℕ) (c : G.Contest t seed) (i : ℕ)
+      → G.Attempt t seed i → G.Result t checked g seed c
+  winner seed c = G.winner t checked g seed c

@@ -1,0 +1,9 @@
+f48870aa5118c0528e3c04ebe0fbf2f2d2e0f3fc5c6f9e1a7db866e414de5cd2  samples/compete.rt
+37c5e6406bd059818e2ecee84b434638796e445ccf5d7526e8d6151a999f4313  samples/dynamic.rt
+f3610877b8dae2b57264b02a6949b14be38958e1d2aa579bf8a3e473d2da5745  samples/pair.rt
+6ebc4572327bb7986fa99d19764b5a0768575df97e7dfb239eae7b62949da213  samples/pipeline.rt
+bd1a649eaac45f4ff43041d1947fa89dc683d098e676abdcacd36849f74b62db  ../linux/examples/copy.rt
+ea89d4814b498f71f1be54288e7796a1a968bf5e2aaae330b19fbcf44f2f1553  ../linux/examples/futex.rt
+b616d2c329120ccb6af234671d8c6798e8c4ef2ac0b6af318368270027751706  ../linux/examples/pages.rt
+b410394b1944f55ecec1d9660cd8192dc3a0380aa532ef1ade75a5279abf4f27  ../linux/examples/pipe.rt
+5364ec6773ea271fa3f44bf407870ca1725a7bc93abbacf3d7da9d5b1467cd81  ../linux/examples/spark.rt

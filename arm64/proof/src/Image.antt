@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Canonical ELF64/AArch64 image. Little endian and no section table, dynamic
+-- linker, data segment, writable text or relocations. The entry point is the
+-- first word after the two program headers. The model assumes Linux loads
+-- these bytes at 0x400000, enters at 0x4000b0 and provides an aligned stack.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub bounded : List ℕ → Bool
+bounded [] = true
+bounded (w ∷ rest) = ltb w 0x100000000 && bounded rest
+
+abbrev pub bytes : List ℕ → List ℕ
+bytes [] = []
+bytes (w ∷ tail) =
+    w % 256 ∷ w / 256 % 256 ∷ w / 65536 % 256 ∷ w / 16777216 % 256 ∷ bytes tail
+
+abbrev pub header : ℕ → List ℕ
+header size = [
+    0x464c457f, 0x00010102, 0, 0,
+    0x00b70002, 1, 0x004000b0, 0,
+    64, 0, 0, 0,
+    0, 0x00380040, 2, 0,
+    1, 5, 0, 0,
+    0x00400000, 0, 0x00400000, 0,
+    size, 0, size, 0, 65536, 0,
+    0x6474e551, 6, 0, 0,
+    0, 0, 0, 0,
+    0, 0, 0, 0, 16, 0
+  ]
+
+abbrev pub elf : List ℕ → List ℕ
+elf code = bytes (header (176 + 4 * length code) ++ code)
+
+abbrev pub fits : List ℕ → Bool
+fits code = ltb 0 (length code) && ltb (176 + 4 * length code) 0x100000000 && bounded code

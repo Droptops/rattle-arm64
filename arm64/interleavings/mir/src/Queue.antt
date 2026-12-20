@@ -1,0 +1,281 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A nondeterministic reference scheduler over actual Rattle machine
+-- transitions. An agent may make several grants before committing. Other
+-- agents may concurrently advance their own countdowns. Pending writes
+-- can be skipped subject to a monotone publication watermark.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use RuntimeConfig, Usage, usage_after
+from RattleDenotation.Platform use Event, map_refused, replied, requested, spawn_refused
+use RattleInterleave.Local as L
+use RattleInterleave.Scheduler as S
+from RattleLanguage.Options use all
+use RattleMachine.Fairness as F
+from RattleMachine.History use Message
+use RattleMachine.Machine as M
+from RattleMachine.Thread use Thread
+use RattleRefinement.Invariant as I
+use RattleRefinement.Local as V
+from native.Bool use
+    eqb, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use Bool, and-eq-true_iff, cond, false, false≢true, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Agent : Type 0 where
+  cpu : ℕ → Agent
+  publish : Agent
+
+pub record Task : Type 0 where
+  pub state : M.State
+  pub used : Usage
+  pub delay : ℕ → ℕ
+  pub watermark : ℕ
+  pub status : R.Status
+  pub trace : List Event
+  pub shown : R.Shows state status trace
+
+abbrev pub selected : Option (ℕ × Thread) → ℕ → Bool
+selected none _ = false
+selected (some (who, _)) i = eqb who i
+
+abbrev pub enabled : R.HangingCalls → Task → Agent → Bool
+enabled hang x (cpu i) = F.is_runnable (F.in_calls hang) x.state i
+enabled _ _ publish = true
+
+abbrev pub focus : S.Demand → Agent
+focus (S.thread i) = cpu i
+focus (S.visibility _) = publish
+
+abbrev pub rank : Task → S.Demand → ℕ
+rank x (S.thread i) = x.delay i
+rank x (S.visibility k) = k - x.watermark
+
+mod _ (src : R.Source) (hang : R.HangingCalls) where
+  pub record Transition (x y : Task) : Type 0 where
+    pub edge : M.Step src.program x.state y.state
+    pub cost : y.used ≡ usage_after src.config (F.mover edge) x.used
+    pub grows : x.watermark ≤ y.watermark
+    pub current : all (λ (w : Message). leb x.watermark w.access) (F.missed_writes edge) ≡ true
+    pub countdown : (i : ℕ)
+        → enabled hang x (cpu i) ≡ true
+        → selected (F.mover edge) i ≡ false
+        → y.delay i ≤ x.delay i
+
+  abbrev pub grant : {x y : Task} → Transition x y → Agent → Bool
+  grant {x} {y} e publish = ltb x.watermark y.watermark
+  grant {x} {y} e (cpu i) = selected (F.mover e.edge) i || ltb (y.delay i) (x.delay i)
+
+  abbrev pub system : S.System Task
+  system = record {
+    Step = Transition;
+    Agent = Agent;
+    enabled = enabled hang;
+    grants = grant;
+    killed = λ _. false;
+  }
+
+  abbrev pub served : {x y : Task} → Transition x y → ℕ → Bool
+  served {x} e i = not (enabled hang x (cpu i)) || selected (F.mover e.edge) i
+
+  abbrev pub policy : S.Policy system
+  policy = record {
+    focus = λ _. focus;
+    rank = rank;
+    served = served;
+    clear = λ x k. leb k x.watermark;
+  }
+
+  cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+  cases true = inl refl
+  cases false = inr refl
+
+  respond : {x y : Task} (e : Transition x y) (d : S.Demand)
+      → (S.event policy e d ≡ true)
+        ⊎ ((enabled hang x (focus d) ≡ true)
+            × ((rank y d < rank x d)
+                ⊎ ((rank y d ≤ rank x d) × (focus d ≡ focus d) × (grant e (focus d) ≡ true → ⊥))))
+  respond {x} {y} e (S.visibility k) = elim (cases (leb k x.watermark)) [
+    | inl done ↦ inl done
+    | inr wait ↦ inr (refl,
+        elim (cases (ltb x.watermark y.watermark)) [
+          | inl up ↦ inl (omega only ((leb-eq-false_iff _ _).0 wait, (ltb-eq-true_iff _ _).0 up))
+          | inr still ↦ inr (omega only e.grows, refl, λ h. false≢true (sym still ∙ h))
+        ])
+  ]
+  respond {x} {y} e (S.thread i) = elim (cases (enabled hang x (cpu i))) [
+    | inr off ↦ inl (ap (λ b. not b || selected (F.mover e.edge) i) off)
+    | inl on ↦ elim (cases (selected (F.mover e.edge) i)) [
+      | inl ran ↦ inl (ap (λ b. not b || selected (F.mover e.edge) i) on ∙ ran)
+      | inr quiet ↦ inr (on,
+          elim (cases (ltb (y.delay i) (x.delay i))) [
+            | inl drop ↦ inl ((ltb-eq-true_iff _ _).0 drop)
+            | inr still ↦ inr (e.countdown i on quiet, refl,
+                λ h.
+                  false≢true (sym (ap (λ b. b || ltb (y.delay i) (x.delay i)) quiet ∙ still) ∙ h))
+          ])
+    ]
+  ]
+
+  pub law : S.Law policy
+  law = record {
+    sticky = λ e k h. (leb-eq-true_iff _ _).1 (omega only ((leb-eq-true_iff _ _).0 h, e.grows));
+    respond = λ e d _. respond e d;
+  }
+
+abbrev pub denied : List Event → ℕ
+denied [] = 0
+denied (spawn_refused _ ∷ xs) = suc (denied xs)
+denied (_ ∷ xs) = denied xs
+
+counted : (test : Bool) → cond test 1 0 ≤ 1
+counted false = omega
+counted true = omega
+
+split : (m c : ℕ → Bool) (xs : List Event)
+    → R.refusals_in m c xs ≤ R.refusals_in m (λ _. false) xs + denied xs
+split m c [] = omega
+split m c (spawn_refused size ∷ xs) = omega only (split m c xs, counted (c size))
+split m c (map_refused _ ∷ xs) = omega only (split m c xs)
+split m c (requested _ _ ∷ xs) = omega only (split m c xs)
+split m c (replied _ _ ∷ xs) = omega only (split m c xs)
+
+abbrev pub snapshot : Task → R.Snapshot
+snapshot x = record {
+  status = x.status;
+  trace = x.trace;
+  ledger = record {
+    asked = x.used;
+    refused_maps = λ test. R.refusals_in test (λ _. false) (M.trace_of x.state);
+    refused_threads = denied (M.trace_of x.state);
+  };
+}
+
+room : (cfg : RuntimeConfig) (state : M.State) (used : Usage) → R.MayAsk cfg state used used
+room cfg (M.running _ _) used = λ _. omega
+room cfg (M.halted _ _) used = tt
+
+occurred : (mover : Option (ℕ × Thread)) (i : ℕ)
+    → selected mover i ≡ true
+    → (t : Thread) × mover ≡ some (i, t)
+occurred none _ bad = absurd (false≢true bad)
+occurred (some (j, t)) i same = (t, ap (λ v. some (v, t)) ((eqb-eq-true_iff _ _).0 same))
+
+weaken : (k h : ℕ)
+    → k ≤ h
+    → (ws : List Message) → all (λ (w : Message). leb h w.access) ws ≡ true
+    → all (λ (w : Message). leb k w.access) ws ≡ true
+weaken _ _ _ [] _ = refl
+weaken k h le (w ∷ ws) known =
+    let (head, rest) = (and-eq-true_iff _ _).0 known in
+    (and-eq-true_iff _ _).1
+      ((leb-eq-true_iff _ _).1 (omega only (le, (leb-eq-true_iff _ _).0 head)),
+        weaken k h le ws rest)
+
+abbrev pub place : Task → Task → ℕ → Task
+place x _ zero = x
+place _ y (suc _) = y
+
+abbrev pub changed : Task → Task → ℕ → Bool
+changed x y i = not (eqb (x.delay i) (y.delay i))
+
+abbrev pub apply : Task → Task → Task → Task
+apply x y f = record y { delay = λ i. cond (changed x y i) (y.delay i) (f.delay i) }
+
+mod _ (src : R.Source) (hang : R.HangingCalls) where
+  abbrev pub mapping : L.Map (system src hang)
+  mapping = record {
+    Place = Task;
+    boundary = λ x. x;
+    width = λ _. 0;
+    view = λ {x} {y} _. place x y;
+    first = λ _. refl;
+    last = λ _. refl;
+    at = λ _ _. 0;
+    fits = λ _ _. omega;
+    Frame = Task;
+    state = λ x. x.state;
+    used = λ x. x.used;
+    shared = λ x f. (x.state ≡ f.state) × x.used ≡ f.used;
+    owns = λ i x f. x.delay i ≡ f.delay i;
+    touches = λ {x} {y} _ _. changed x y;
+    update = λ {x} {y} _ _. apply x y;
+  }
+
+  unchanged : (x y : Task) (i : ℕ) → changed x y i ≡ false → x.delay i ≡ y.delay i
+  unchanged x y i off = elim (cases src hang (eqb (x.delay i) (y.delay i))) [
+    | inl same ↦ (eqb-eq-true_iff _ _).0 same
+    | inr diff ↦ absurd (false≢true (sym off ∙ ap not diff))
+  ]
+
+  framed : {x y : Task} (e : Transition src hang x y) (k : ℕ)
+      → k ≤ 0
+      → (f : Task) → mapping.shared (place x y k) f
+      → (i : ℕ) → changed x y i ≡ false
+      → (place x y k).delay i ≡ f.delay i
+      → y.delay i ≡ (apply x y f).delay i
+  framed {x} {y} _ zero _ f _ i off same =
+      sym (unchanged x y i off) ∙ same ∙ sym (ap (λ b. cond b (y.delay i) (f.delay i)) off)
+  framed _ (suc _) bad _ _ _ _ _ = absurd (omega only bad)
+
+  pub stable : L.Stable mapping
+  stable = record {
+    shared = λ _ _ _ _ _. (refl, refl);
+    touched = λ {x} {y} _ _ _ f _ i hit. sym (ap (λ b. cond b (y.delay i) (f.delay i)) hit);
+    framed = framed;
+  }
+
+  pub inspect : (x f : Task) → L.Good mapping x f → V.Matches src f.state f.used (snapshot x)
+  inspect x f good =
+      subst (λ s. V.Matches src s f.used (snapshot x)) good.0.0
+        (subst (λ u. V.Matches src x.state u (snapshot x)) good.0.1 (x.shown,
+            room src.config x.state x.used, λ _. omega,
+            λ most. split (R.at_most most) (R.takes_at_most src.config most) (M.trace_of x.state)))
+
+  abbrev Edge : {x y : Task} → Transition src hang x y → M.State → Usage → Type 0
+  Edge {x} {y} e state used =
+      (a : M.Step src.program state y.state) × (y.used ≡ usage_after src.config (F.mover a) used)
+      × ((i : ℕ)
+          → served src hang e i ≡ true
+          → F.is_runnable (F.in_calls hang) state i ≡ true
+          → (t : Thread) × F.mover a ≡ some (i, t))
+      × ((k : ℕ)
+          → leb k x.watermark ≡ true
+          → all (λ (w : Message). leb k w.access) (F.missed_writes a) ≡ true)
+
+  emit : {x y : Task} (e : Transition src hang x y) (k : ℕ)
+      → k ≤ 0
+      → (f : Task) → L.Good mapping (place x y k) f
+      → Edge e f.state f.used
+  emit {x} {y} e zero _ f good =
+      subst (λ s. Edge e s f.used) good.0.0
+        (subst (Edge e x.state) good.0.1 (e.edge, e.cost,
+          λ i done on.
+            occurred (F.mover e.edge) i
+              (sym (ap (λ b. not b || selected (F.mover e.edge) i) on) ∙ done),
+          λ k le.
+            weaken k x.watermark ((leb-eq-true_iff _ _).0 le) (F.missed_writes e.edge) e.current))
+  emit e (suc _) bad _ _ = absurd (omega only bad)
+
+  mod _ (start : Task) (initial : R.StartsIn src start.state) (free : start.used ≡ λ _. 0) where
+    pub local : L.Match mapping (policy src hang) src hang snapshot start
+    local = record {
+      seed = start;
+      starts = initial;
+      free = free;
+      initial = ((refl, refl), λ _. refl);
+      stable = stable;
+      inspect = inspect;
+      emit = λ e k fit f h.
+          let (a, charge, turns, fresh) = emit e k fit f h in (a, charge, λ i _. turns i, fresh);
+    }
+
+    mod _ (r : S.Run (system src hang) start) where
+      pub prefix : (t : ℕ) → B.MayShow src (snapshot (r.state t))
+      prefix = V.prefix (I.diagram (L.model local r))
+
+      pub allowed : S.Fair r → R.Allows src hang λ t. snapshot (r.state t)
+      allowed fair = I.allows (L.model local r) (L.recurs local r (law src hang) fair λ _. refl)

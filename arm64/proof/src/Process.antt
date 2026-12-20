@@ -1,0 +1,229 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A scheduler can take any finite or infinite sequence of idle cycles,
+-- instruction ticks and external SIGKILL requests. A kill can stop a live
+-- thread before its next instruction but cannot hide a fault or a prior exit.
+-- As in Linux Observe.observe, the external kill leaves a running snapshot.
+-- This process is closed, with no I/O or resource requests at runtime.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleArmProof.Fair use Shape, blank
+use RattleArmProof.Machine as M
+from RattleBehavior.Behavior use Behavior, Snapshot, crashed, exited, running
+from native.Nat use add-suc, add-zero, eq-or-lt_of_le, le_dest
+from std.Bool use Bool, false, false≢true, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Action : Type 0 where
+  idle progress sigkill : Action
+
+pub data State : Type 0 where
+  live : M.State → State
+  killed : State
+
+abbrev pub step : List ℕ → Action → State → State
+step code progress (live s) = live (M.tick code s)
+step _ sigkill (live (M.active _)) = killed
+step _ _ s = s
+
+abbrev pub snapshot : State → Snapshot
+snapshot killed = blank running
+snapshot (live (M.active _)) = blank running
+snapshot (live M.crashed) = blank crashed
+snapshot (live (M.stopped value)) = blank (exited value)
+
+pub record Run (code : List ℕ) : Type 0 where
+  pub state : ℕ → State
+  pub choice : ℕ → Action
+  pub starts : state 0 ≡ live (M.active M.initial)
+  pub follows : (t : ℕ) → state (suc t) ≡ step code (choice t) (state t)
+
+abbrev pub behavior : {code : List ℕ} → Run code → Behavior
+behavior r t = snapshot (r.state t)
+
+pub data Reachable (code : List ℕ) : State → Type 0 where
+  initial : Reachable code (live (M.active M.initial))
+  next : (a : Action) (s : State) → Reachable code s → Reachable code (step code a s)
+
+pub reachable : {code : List ℕ} (r : Run code) (t : ℕ) → Reachable code (r.state t)
+reachable {code} r zero = subst (Reachable code) (sym r.starts) initial
+reachable {code} r (suc t) =
+    subst (Reachable code) (sym (r.follows t)) (next (r.choice t) (r.state t) (reachable r t))
+
+abbrev canonical : (code : List ℕ) → M.Run code
+canonical code = record { state = M.iterate code; starts = refl; follows = λ _. refl }
+
+abbrev is_killed : State → Bool
+is_killed killed = true
+is_killed (live _) = false
+
+mod _ {code : List ℕ} where
+  abbrev AtTime : State → Type 0
+  AtTime s = (n : ℕ) × ((s ≡ live (M.iterate code n)) ⊎ (s ≡ killed))
+
+  kill_case : (n : ℕ) (s : M.State) → s ≡ M.iterate code n → AtTime (step code sigkill (live s))
+  kill_case n (M.active _) _ = (n, inr refl)
+  kill_case n (M.stopped _) same = (n, inl (ap live same))
+  kill_case n M.crashed same = (n, inl (ap live same))
+
+  with_action : (a : Action) (s : State) → AtTime s → AtTime (step code a s)
+  with_action idle _ when = when
+  with_action progress s (n, inl eq) = (suc n, inl (ap (step code progress) eq))
+  with_action sigkill s (n, inl eq) =
+      subst (λ st. AtTime (step code sigkill st)) (sym eq) (kill_case n (M.iterate code n) refl)
+  with_action progress _ (n, inr eq) = (n, inr (ap (step code progress) eq))
+  with_action sigkill _ (n, inr eq) = (n, inr (ap (step code sigkill) eq))
+
+  pub at_time :
+      {s : State} → Reachable code s → (n : ℕ) × ((s ≡ live (M.iterate code n)) ⊎ (s ≡ killed))
+  at_time initial = (0, inl refl)
+  at_time (next a s was) = with_action a s (at_time was)
+
+  abbrev underlying : State → M.State
+  underlying (live s) = s
+  underlying killed = M.active M.initial
+
+  mod _ {value : ℕ} (trace : M.Exits code value) where
+    outcome : M.Outcome code (canonical code) value
+    outcome = M.all_runs (canonical code) trace
+
+    pub safe : {s : State} → Reachable code s → s ≡ live M.crashed → ⊥
+    safe path bad =
+        let (n, way) = at_time path in
+        elim way [
+          | inl same ↦ outcome.safe n (ap underlying (sym same ∙ bad))
+          | inr same ↦ false≢true (ap is_killed (sym bad ∙ same))
+        ]
+
+    abbrev Allowed : State → Type 0
+    Allowed s = (snapshot s ≡ blank running) ⊎ (snapshot s ≡ blank (exited value))
+
+    inspect : (n : ℕ) (s : M.State) → M.iterate code n ≡ s → Allowed (live s)
+    inspect _ (M.active _) _ = inl refl
+    inspect n M.crashed bad = absurd (outcome.safe n bad)
+    inspect n (M.stopped u) ended =
+        inr (ap (λ k. blank (exited k)) (M.unique_exit (canonical code) outcome n u ended))
+
+    pub observed : {s : State}
+        → Reachable code s
+        → (snapshot s ≡ blank running) ⊎ (snapshot s ≡ blank (exited value))
+    observed path =
+        let (n, way) = at_time path in
+        elim way [
+          | inl eq ↦ subst Allowed (sym eq) (inspect n (M.iterate code n) refl)
+          | inr eq ↦ inl (ap snapshot eq)
+        ]
+
+-- Inductive proof of the scheduler eventually selecting an instruction
+-- or SIGKILL. Each use of later allows one more idle cycle, with no bound.
+pub data NextChoice (choice : ℕ → Action) : ℕ → Type 0 where
+  selects : (t : ℕ) → choice t ≡ progress → NextChoice choice t
+  kills : (t : ℕ) → choice t ≡ sigkill → NextChoice choice t
+  later : (t : ℕ) → choice t ≡ idle → NextChoice choice (suc t) → NextChoice choice t
+
+abbrev pub Fair : {code : List ℕ} → Run code → Type 0
+Fair r = (t : ℕ) (cpu : M.CPU) → r.state t ≡ live (M.active cpu) → NextChoice r.choice t
+
+abbrev pub NeverKilled : {code : List ℕ} → Run code → Type 0
+NeverKilled r = (t : ℕ) → r.state t ≡ killed → ⊥
+
+abbrev play : List ℕ → (ℕ → Action) → ℕ → State
+play _ _ zero = live (M.active M.initial)
+play code choice (suc t) = step code (choice t) (play code choice t)
+
+abbrev pub schedule : (code : List ℕ) → (ℕ → Action) → Run code
+schedule code choice = record {
+  state = play code choice;
+  choice = choice;
+  starts = refl;
+  follows = λ _. refl;
+}
+
+abbrev pub exists_run : (code : List ℕ) → Run code
+exists_run code = record {
+  state = λ t. live (M.iterate code t);
+  choice = λ _. progress;
+  starts = refl;
+  follows = λ _. refl;
+}
+
+pub fair : (code : List ℕ) → Fair (exists_run code)
+fair _ t _ _ = selects t refl
+
+pub not_killed : (code : List ℕ) → NeverKilled (exists_run code)
+not_killed _ _ bad = false≢true (ap is_killed bad)
+
+mod _ {code : List ℕ} (r : Run code) where
+  -- A precise position in a real run, together with its entire running prefix.
+  record Prefix (t : ℕ) (s : M.State) : Type 0 where
+    here : r.state t ≡ live s
+    running_before : (n : ℕ) → n < t → behavior r n ≡ blank running
+
+  abbrev Visit : M.State → Type 0
+  Visit s = (t : ℕ) × Prefix t s
+
+  follow : (t : ℕ) (cpu : M.CPU) (a : Action)
+      → Prefix t (M.active cpu)
+      → r.choice t ≡ a
+      → r.state (suc t) ≡ step code a (live (M.active cpu))
+  follow t _ a prefix choice =
+      r.follows t ∙ ap (step code (r.choice t)) prefix.here ∙ ap (λ x. step code x _) choice
+
+  extend : (t : ℕ) (cpu : M.CPU) (s : M.State)
+      → Prefix t (M.active cpu)
+      → r.state (suc t) ≡ live s
+      → Prefix (suc t) s
+  extend t cpu s prefix now = record {
+    here = now;
+    running_before = λ n bound. elim (eq-or-lt_of_le {n = n} {m = t} (omega only bound)) [
+      | inl same ↦ ap (behavior r) same ∙ ap snapshot prefix.here
+      | inr earlier ↦ prefix.running_before n earlier
+    ];
+  }
+
+  mod _ (fairness : Fair r) (never : NeverKilled r) where
+    wait_for_tick : (cpu : M.CPU) {t : ℕ}
+        → NextChoice r.choice t
+        → Prefix t (M.active cpu)
+        → Visit (M.tick code (M.active cpu))
+    wait_for_tick cpu (selects t choice) prefix =
+        (suc t, extend t cpu _ prefix (follow t cpu progress prefix choice))
+    wait_for_tick cpu (kills t choice) prefix =
+        absurd (never (suc t) (follow t cpu sigkill prefix choice))
+    wait_for_tick cpu (later t choice rest) prefix =
+        wait_for_tick cpu rest (extend t cpu _ prefix (follow t cpu idle prefix choice))
+
+    advance : (s : M.State) → Visit s → Visit (M.tick code s)
+    advance (M.active cpu) (t, prefix) = wait_for_tick cpu (fairness t cpu prefix.here) prefix
+    advance M.crashed same = same
+    advance (M.stopped _) same = same
+
+    visit : (n : ℕ) → Visit (M.iterate code n)
+    visit zero = (0, record { here = r.starts; running_before = λ _ h. absurd (omega only h) })
+    visit (suc n) = advance (M.iterate code n) (visit n)
+
+  stopped : (v : ℕ) (a : Action) → step code a (live (M.stopped v)) ≡ live (M.stopped v)
+  stopped _ idle = refl
+  stopped _ progress = refl
+  stopped _ sigkill = refl
+
+  stable :
+      (t v : ℕ) → r.state t ≡ live (M.stopped v) → (m : ℕ) → r.state (t + m) ≡ live (M.stopped v)
+  stable t _ same zero = ap r.state (add-zero t) ∙ same
+  stable t v same (suc m) =
+      ap r.state (add-suc t m)
+      ∙ r.follows (t + m)
+      ∙ ap (step code (r.choice (t + m))) (stable t v same m)
+      ∙ stopped v (r.choice (t + m))
+
+  pub shape : {value : ℕ} → M.Exits code value → Fair r → NeverKilled r → Shape (behavior r) value
+  shape {value} trace fairness never =
+      let (n, stays) = (M.all_runs (canonical code) trace).halts in
+      let (t, prefix) = subst Visit (stays 0) (visit fairness never (n + 0)) in
+      record {
+        until = t;
+        before = prefix.running_before;
+        after = λ m bound.
+            let (delta, same) = le_dest bound in
+            ap (behavior r) (sym same) ∙ ap snapshot (stable t value prefix.here delta);
+      }

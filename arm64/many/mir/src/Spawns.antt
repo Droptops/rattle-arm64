@@ -1,0 +1,240 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Executions for any number of successful spawns. Give the parent every
+-- turn until the last attempt. Workers are fresh threads in the same world.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use returned_value
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Operations use call, plain
+from RattleDenotation.Platform use map_refused, spawn_refused
+from RattleGuarantees.Guarantee use main_call
+use RattleManyMir.Refusal as Refusal
+from RattleIntegers.Integer use pos
+from RattleLanguage.MemoryOp use map_pages
+from RattleLanguage.Syntax use local_types, unit, u64
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, to_function, to_block
+from RattleMachine.History use View, empty_history, learn
+from RattleMachine.Machine use Step, Steps, State, first_step, halted, no_steps, returned, running, schedules, pauses, is_asleep
+from RattleMachine.World use World, perform
+use RattleMachineTests.Run as R
+from RattleMachineTests.Script use
+    no_scripts, op_script, ret_script, scripted_body, scripted_or_fault, then_script
+from RattleManyMir.Program use a_byte, launch, parent, program_at
+from RattleMemory.Result use done
+from native.Bool use eqb
+from native.List use length, get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev empty : World
+empty = record { memory = []; history = empty_history; sleepers = []; trace = [] }
+
+abbrev pub fresh : World
+fresh = elim (perform (program_at 0).declarations.target 0 (plain (map_pages 4096)) (some 4096) empty) [
+  | done (_, w) ↦ w
+  | _ ↦ empty
+]
+
+abbrev pub page : Value
+page = Value.ptr (record { address = 4096; provenance = to_block 0 })
+
+abbrev pub worker : R.ScriptThread
+worker = (op_script (inr (call (record { id = 3; generic_args = [] }) [ page ] (scalar unit))) ret_script, [])
+
+abbrev pub children : ℕ → List R.ScriptThread
+children zero = []
+children (suc i) = worker ∷ children i
+
+abbrev pub views : ℕ → ℕ → View
+views zero id = fresh.history.views id
+views (suc _) zero = fresh.history.views 0
+views (suc _) (suc zero) = (learn 1 (fresh.history.views 0) fresh.history).views 1
+views (suc i) (suc (suc j)) =
+    let old = record fresh.history { views = views i } in
+    (learn (suc i) (fresh.history.views 0) old).views (suc (suc j))
+
+abbrev pub world : ℕ → World
+world i = record fresh { history = record fresh.history { views = views i } }
+
+abbrev boot : Locals
+boot = update (update (update (get_elem? []) 0 page) 1 (Value.int u64 (pos 4096))) 2
+    (Value.ptr (record { address = 1; provenance = to_function 1 (record { id = 3; generic_args = [] }) }))
+
+abbrev locals : ℕ → Locals
+locals i x = cond (eqb x 3)
+    (elim i [ zero ↦ boot x | suc _ ↦ some (Value.bool true) ]) (boot x)
+
+abbrev context : Context
+context = record { declarations = (program_at 0).declarations; environment = [] }
+
+abbrev pub pending : ℕ → Locals → R.ScriptThread
+pending rest l =
+    let f = parent 0 in
+    (then_script (scripted_body context (local_types f) (launch rest) l).script
+      (λ flow. (scripted_or_fault (returned_value context f.result flow)).script),
+      [ ret_script ])
+
+abbrev pub active : (n i rest : ℕ) → R.ScriptState (program_at n) (no_scripts (program_at n))
+active n i rest = R.live (pending rest (locals i) ∷ children i) (world i)
+
+abbrev pub after : ℕ → ℕ → State
+after i rest = running (map R.thread_of (pending rest (locals i) ∷ children i)) (world i)
+
+pub length_at : (i : ℕ) → length (map R.thread_of (children i)) ≡ i
+length_at zero = refl
+length_at (suc i) = ap suc (length_at i)
+
+mod _ (n : ℕ) where
+  abbrev ScriptState : Type 0
+  ScriptState = R.ScriptState (program_at n) (no_scripts (program_at n))
+
+  abbrev state : ScriptState → State
+  state = R.state_of (program_at n) (no_scripts (program_at n))
+
+  abbrev init : ScriptState
+  init = R.first_state (program_at n) (no_scripts (program_at n)) (main_call 2) [] []
+
+  abbrev hop : (s : ScriptState) → (u : ScriptState) × Step (program_at n) (state s) (state u)
+  hop (R.live (t ∷ ts) w) =
+      let current : ScriptState = R.live (t ∷ ts) w in
+      let pause : (u : ScriptState) × Step (program_at n) (state current) (state u) = (current, pauses (state current)) in
+      R.by_cases (is_asleep w 0) (λ _. pause) λ awake.
+        elim (R.advance (program_at n) (no_scripts (program_at n)) (t ∷ ts) w 0 0 t.0 t.1) [
+          | none ↦ pause
+          | some (u, proof) ↦ (u, schedules _ w 0 (R.thread_of t) refl (awake tt) (proof tt))
+        ]
+  hop s = (s, pauses (state s))
+
+  abbrev walk : (s : ScriptState) → ℕ → (u : ScriptState) × Steps (program_at n) (state s) (state u)
+  walk s zero = (s, no_steps (state s))
+  walk s (suc k) =
+      let (next, h) = hop s in
+      let (last, tail) = walk next k in
+      (last, first_step h tail)
+
+  abbrev pub mapped : State
+  mapped = state (walk init 2).0
+
+  pub before_map : Steps (program_at n) (state init) mapped
+  before_map = (walk init 2).1
+
+  abbrev F : ScriptState → Type 0
+  F s = R.Finishes (program_at n) (no_scripts (program_at n)) (state s)
+
+  abbrev Proof : (s : ScriptState) → F s → Type 0
+  Proof s none = Unit
+  Proof s (some (last, _)) = Steps (program_at n) (state s) (halted last.0 last.1)
+
+  abbrev selected : (s : ScriptState) (found : F s) → Proof s found
+  selected _ none = tt
+  selected _ (some (_, steps)) = steps tt
+
+  pub refused : Steps (program_at n) mapped (halted (returned (a_byte 1)) [ map_refused 4096 ])
+  refused = selected (walk init 2).0 (R.run (program_at n) (no_scripts (program_at n))
+      100 [ (0, R.heap_is_full) ] (walk init 2).0)
+
+  pub denied : (i rest : ℕ)
+      → Steps (program_at n) (after i (suc rest)) (halted (returned (a_byte 2)) [ spawn_refused 0 ])
+  denied i rest = selected (active n i (suc rest))
+      (Refusal.run (program_at n) (no_scripts (program_at n))
+        100 [ (0, 1) ] (active n i (suc rest)))
+
+  abbrev base : State
+  base = running [ R.thread_of (pending n boot) ] fresh
+
+  pub from_start : Steps (program_at n) (state init) base
+  from_start = (walk init 4).1
+
+abbrev world_after : ℕ → World
+world_after i =
+    let h = (world i).history in
+    record (world i) { history = learn (suc (length (map R.thread_of (children i)))) (h.views 0) h }
+
+abbrev next_at : ℕ → ℕ → State
+next_at i rest =
+    running (map R.thread_of (pending rest (update (locals i) 3 (Value.bool true))
+      ∷ (children i ++ [ worker ]))) (world_after i)
+
+mod _ (n : ℕ) where
+  pub fork : (i rest : ℕ)
+      → Step (program_at n) (after i (suc rest)) (next_at i rest)
+  fork i rest = (hop n (active n i (suc rest))).1
+
+same_first : (i : ℕ) → views i 0 ≡ fresh.history.views 0
+same_first zero = refl
+same_first (suc _) = refl
+
+abbrev updated : ℕ → ℕ → View
+updated i = (learn (suc i) (fresh.history.views 0) (world i).history).views
+
+
+one_view : (i id : ℕ) → updated i id ≡ views (suc i) id
+one_view i zero =
+    let e : eqb 0 (suc i) ≡ false = grind_qf in
+    rw e (same_first i)
+one_view zero (suc zero) = refl
+one_view (suc i) (suc zero) =
+    let e : eqb 1 (suc (suc i)) ≡ false = grind_qf in
+    rw e
+one_view i (suc (suc j)) = refl
+
+learned : (i : ℕ) → world_after i ≡ world (suc i)
+learned i =
+    let a : world_after i ≡ record fresh { history = record fresh.history { views = updated i } } =
+          λ j. record (world i) {
+            history = learn (suc (length_at i j)) (same_first i j) (world i).history;
+          } in
+    a ∙ λ j. record fresh {
+      history = record fresh.history { views = λ id. one_view i id j };
+    }
+
+-- All extra workers have the same suspended first call.
+more : (i : ℕ) → children i ++ [ worker ] ≡ children (suc i)
+more zero = refl
+more (suc i) = ap (λ xs. worker ∷ xs) (more i)
+
+none_yet : boot ≡ locals 0
+none_yet =
+    let copy : (b : Bool) (x : ℕ) → boot x ≡ cond b (boot x) (boot x) =
+          elim [ true ↦ λ _. refl | false ↦ λ _. refl ] in
+    λ t x. copy (eqb x 3) x t
+
+again : (i : ℕ) → update (locals i) 3 (Value.bool true) ≡ locals (suc i)
+again i =
+    let ok = some (Value.bool true) in
+    let last : (b : Bool) (a v : Option Value) → cond b ok (cond b a v) ≡ cond b ok v =
+          elim [ true ↦ λ _ _. refl | false ↦ λ _ _. refl ] in
+    λ t x. last (eqb x 3) (elim i [ zero ↦ boot x | suc _ ↦ ok ]) (boot x) t
+
+pub add : (n i rest : ℕ) → Step (program_at n) (after i (suc rest)) (after (suc i) rest)
+add n i rest =
+    let next : next_at i rest ≡ after (suc i) rest = λ j.
+          running (map R.thread_of (pending rest (again i j) ∷ more i j)) (learned i j) in
+    subst (Step (program_at n) (after i (suc rest))) next (fork n i rest)
+
+pub append : {n : ℕ} {a b c : State}
+    → Steps (program_at n) a b → Step (program_at n) b c → Steps (program_at n) a c
+append (no_steps _) h = first_step h (no_steps _)
+append (first_step s rest) h = first_step s (append rest h)
+
+pub build : (n i rest : ℕ) → n ≡ i + rest → Steps (program_at n) (state n (init n)) (after i rest)
+build n zero rest h =
+    let same : n ≡ rest = omega only h in
+    let equal : base n ≡ after 0 rest = λ j.
+          running [ R.thread_of (pending (same j) (none_yet j)) ] fresh in
+    subst (Steps (program_at n) (state n (init n))) equal (from_start n)
+build n (suc i) rest h =
+    append (build n i (suc rest) (omega only h)) (add n i rest)
+
+-- Once all spawns succeed, let the first worker publish and wake the
+-- waiting parent. Other workers can remain suspended until main returns.
+pub complete : (n i : ℕ)
+    → Steps (program_at n) (after (suc i) 0) (halted (returned (a_byte 42)) [])
+complete n i =
+    let ready = active n (suc i) 0 in
+    selected n ready (R.run (program_at n) (no_scripts (program_at n))
+      100 [ (0, 0), (1, 0), (1, 0) ] ready)

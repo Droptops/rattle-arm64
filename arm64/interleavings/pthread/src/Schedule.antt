@@ -1,0 +1,136 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One successful fork, one joiner, one worker. A scheduler supplies times
+-- and arbitrary snapshots of the other participant's private cells.
+-- Future attempt times can be padded after the end. No attempt count or
+-- success proof is supplied.
+use GlibcJoin.Machine as M
+use GlibcJoin.Loop as L
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use leb, leb-eq-true_iff, leb-eq-false_iff
+use PthreadRace.Environment as E
+use PthreadRace.Parent as P
+use PthreadRace.Worker as W
+from std.Bool use Bool, cond, true, false
+from std.Path use refl, ◌≡◌
+
+pub record Clock : Type 0 where
+  pub clear : ℕ
+  pub check : ℕ
+  pub load : ℕ → ℕ
+  pub compare : ℕ → ℕ
+  pub reply : ℕ → ℕ
+  pub signal : ℕ → Bool
+  pub ordered : check < load 0
+  pub checked : (i : ℕ) → load i < compare i
+  pub resumed : (i : ℕ) → compare i < reply i
+  pub again : (i : ℕ) → reply i < load (suc i)
+
+pub record Environment : Type 0 where
+  pub parent : E.Noise
+  pub waiter : ℕ → E.Noise
+  pub resume : ℕ → E.Noise
+  pub worker : W.Noise
+
+mod _ (clock : Clock) where
+  -- If the clear beat the kernel's atomic compare, waiting is impossible.
+  -- A successful reply before clear is a spurious wakeup.
+  abbrev pub reply_at : ℕ → L.Reply
+  reply_at i = cond (leb clock.clear (clock.compare i)) L.mismatch
+      (cond (clock.signal i) L.interrupt L.wake)
+
+  pub mismatch : (i : ℕ) → clock.clear ≤ clock.compare i → reply_at i ≡ L.mismatch
+  mismatch i h = rw ((leb-eq-true_iff _ _).1 h)
+
+  pub queued : (i : ℕ) → clock.compare i < clock.clear
+      → reply_at i ≡ cond (clock.signal i) L.interrupt L.wake
+  queued i h = rw ((leb-eq-false_iff _ _).1 h)
+
+  mod _ (env : Environment) (slot : L.Slot) (v a : ℕ) where
+    abbrev pub initial : M.CPU
+    initial = P.begin slot env.parent (cond (leb clock.clear clock.check) 0 12345)
+
+    pub prefix : P.Ready slot initial × P.Guarded initial
+    prefix =
+        let result : (b : Bool) → let c = P.begin slot env.parent (cond b 0 12345) in
+              P.Ready slot c × P.Guarded c = elim [
+            | true ↦ P.already slot env.parent
+            | false ↦ P.initial slot env.parent
+        ] in result (leb clock.clear clock.check)
+
+    abbrev request : ℕ → M.CPU → M.CPU
+    request i c = P.wait c (env.waiter i)
+
+    abbrev next : ℕ → M.CPU → M.CPU
+    next i c = P.reply (request i c) (env.resume i) (reply_at i)
+
+    -- Timing and decoded machine transitions are the only premises.
+    -- No assumption of successful delivery or any CPU invariant.
+    pub data Execution : ℕ → M.CPU → M.CPU → Type 0 where
+      done : (i : ℕ) (c : M.CPU) → clock.clear ≤ clock.load i
+          → Execution i c (P.collect c env.worker v a)
+      retry : (i : ℕ) (c end : M.CPU) → clock.load i < clock.clear
+          → Execution (suc i) (next i c) end → Execution i c end
+
+    abbrev Completion : ℕ → M.CPU → Type 0
+    Completion i c = (end : M.CPU) × Execution i c end
+
+    -- A retry always moves forward in time. This bounds the recursion
+    -- even if no attempt has yet slept or been woken by the kernel.
+    go : (fuel i : ℕ) (c : M.CPU)
+        → clock.clear ≤ clock.load i + fuel → Completion i c
+    go zero i c bound = (_, done i c (omega only bound))
+    go (suc k) i c bound =
+        let test : (b : Bool) → leb clock.clear (clock.load i) ≡ b → Completion i c =
+          elim [
+            | true ↦ λ yes_at. (_, done i c ((leb-eq-true_iff _ _).0 yes_at))
+            | false ↦ λ early.
+              let (end, proof) = go k (suc i) (next i c)
+                    (omega only (bound, clock.checked i, clock.resumed i, clock.again i)) in
+              (end, retry i c end ((leb-eq-false_iff _ _).0 early) proof)
+          ] in test _ refl
+
+    pub schedule : (end : M.CPU) × Execution 0 initial end
+    schedule = go clock.clear 0 initial omega
+
+    abbrev pub Result : M.CPU → Type 0
+    Result end = (trace : M.CPU) × P.Finished slot v a trace end
+
+    pub data Audit : ℕ → M.CPU → M.CPU → Type 0 where
+      consumed : (i : ℕ) (c end : M.CPU) → P.Finished slot v a c end → Audit i c end
+      waited : (i : ℕ) (c end : M.CPU)
+          → P.Asks slot c (request i c) → P.Back slot (request i c) (next i c)
+          → Audit (suc i) (next i c) end → Audit i c end
+
+    pub every : {i : ℕ} {c end : M.CPU} → P.Ready slot c → Execution i c end
+        → Audit i c end × Result end
+    every h (done i c _) =
+        let ok = P.cleared slot c env.worker v a h in
+        (consumed i c _ ok, (c, ok))
+    every h (retry i c end _ rest) =
+        let wait = P.positive slot c (env.waiter i) h in
+        let resume = P.returned slot (request i c) (env.resume i) (reply_at i) wait.0 in
+        let ok = every resume.0 rest in
+        (waited i c end wait resume ok.0, ok.1)
+
+    pub total : (end : M.CPU) × Execution 0 initial end × Audit 0 initial end × Result end
+    total = (schedule.0, schedule.1, (every prefix.0 schedule.1).0, (every prefix.0 schedule.1).1)
+
+    pub no_lost_wake : (i : ℕ) {c end : M.CPU} → clock.clear ≤ clock.reply i
+        → Execution (suc i) c end → end ≡ P.collect c env.worker v a
+    no_lost_wake i h (done _ _ _) = refl
+    no_lost_wake i h (retry _ _ _ early _) = absurd (omega only (h, clock.again i, early))
+
+abbrev pub sample : ℕ → (ℕ → Bool) → Clock
+sample clear signal = record {
+    clear = clear; check = 1; load = λ i. 4 * i + 3; compare = λ i. 4 * i + 4;
+    reply = λ i. 4 * i + 5; signal = signal;
+    ordered = omega; checked = λ i. omega; resumed = λ i. omega; again = λ i. omega;
+}
+
+-- Examples of admitted timings. The initial validation read precedes
+-- tick 2, the first acquire is at 3 and the first comparison is at 4.
+pub races : (reply_at (sample 4 (λ _. false)) 0 ≡ L.mismatch)
+    × (reply_at (sample 5 (λ _. false)) 0 ≡ L.wake)
+    × (reply_at (sample 8 (λ _. true)) 0 ≡ L.interrupt)
+    × (reply_at (sample 8 (λ _. true)) 1 ≡ L.mismatch)
+races = (refl, refl, refl, refl)

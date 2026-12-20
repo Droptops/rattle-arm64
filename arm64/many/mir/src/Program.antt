@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleArmLinuxProof.Model use target
+from RattleArmLinuxProof.Link use known
+from RattleArmProof.Typed use limits
+from RattleLinux.SystemCalls use linux_calls
+from RattleContracts.Crate {0} use crate, no_exports
+from RattleContracts.Program {0} use program_of, standalone
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use
+    Body, Function, Statement, acquire_release, addr, arm, atomic_load, atomic_store, bool, constant,
+    copy, function, function_pointer, int, intrinsic, loop, map_pages, non_null, otherwise,
+    raw_pointer, return, skip, spawn, switch, u32, u64, u8, unit, usize, wait, wake, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleMachineTests.Build use fn, word, ◌≔◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub a_byte : ℕ → Value
+a_byte n = Value.int u8 (pos n)
+
+-- Local 0 is the shared page, 2 the child entry, 3 the spawn result.
+-- Exactly n attempts if no request fails. No worker count is stored in a
+-- machine integer. Each successful attempt can race with every later one.
+abbrev pub launch : ℕ → Body
+launch zero =
+    loop (
+        4 ≔ intrinsic wait [ copy 0, constant (int u32) 0 ]
+        ⨾ 5 ≔ intrinsic (atomic_load acquire_release (int u32)) [ copy 0 ]
+        ⨾ switch (copy 5)
+          (arm [ 42 ] (return (constant (int u8) 42) ⨾ skip) (otherwise skip))
+        ⨾ skip)
+    ⨾ skip
+launch (suc n) =
+    3 ≔ intrinsic spawn [ copy 2, copy 0, constant (int u64) 0 ]
+    ⨾ Statement.cond (copy 3) skip (return (constant (int u8) 2) ⨾ skip)
+    ⨾ launch n
+
+abbrev pub parent : ℕ → Function
+parent n = fn [] (int u8) [ raw_pointer, usize, non_null, bool, unit, int u32 ]
+    λ page address entry _ _ _.
+      page ≔ intrinsic map_pages [ word 4096 ]
+      ⨾ address ≔ intrinsic addr [ copy page ]
+      ⨾ switch (copy address) (arm [ 0 ] (return (constant (int u8) 1) ⨾ skip) (otherwise skip))
+      ⨾ entry ≔ function_pointer (function 3 [])
+      ⨾ launch n
+
+abbrev pub child : Function
+child = fn [ raw_pointer ] unit [ unit ] λ flag nothing.
+    nothing ≔ intrinsic (atomic_store acquire_release (int u32)) [ copy flag, constant (int u32) 42 ]
+    ⨾ nothing ≔ intrinsic wake [ copy flag, constant (int u32) 1 ]
+    ⨾ return (constant unit 0) ⨾ skip
+
+abbrev pub functions : ℕ → List (ℕ × Function)
+functions n = [ (2, parent n), (3, child) ]
+
+abbrev pub program_at : ℕ → Program
+program_at n = program_of
+    (record (standalone target known.valid limits) { system_calls = linux_calls })
+    [ crate no_exports (functions n) ]

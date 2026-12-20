@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Construct a complete counter graph for any source in the window.
+-- One initialization, w distinct RMW workers, one parent read at slot w+1.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use GeneralMemory.Relations as A
+use ArmFlow.Packets as X
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, true, false
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (w v : ℕ) where
+  abbrev src : ℕ → ℕ
+  src i = cond (ltb w i) v (i - 1)
+
+  abbrev pub graph : A.Program
+  graph = record {
+    size = suc (suc w); owner = λ i. i; loc = λ _. 0;
+    reads = λ i. ltb 0 i; writes = λ i. ltb i (suc w);
+    acquire = λ _. true; release = λ _. true; rcpc = λ _. false;
+    returning = λ _. true; fence = λ _. A.none;
+    src = src; observed = src; rank = λ i. i; stored = λ i. i;
+  }
+
+  abbrev time : A.Event → ℕ
+  time (A.W i) = i + i
+  time (A.R i) = src i + src i + 1
+
+  abbrev order : A.Event → A.Event → Bool
+  order x y = ltb (time x) (time y)
+
+  last : src (suc w) ≡ v
+  last = ap (λ b. cond b v (suc w - 1)) ((ltb-eq-true_iff w (suc w)).1 omega)
+
+  pub writer : (i : ℕ) → i ≤ w → src i ≡ i - 1
+  writer i h = ap (λ b. cond b v (i - 1)) ((ltb-eq-false_iff w i).1 h)
+
+  pub own : (i : ℕ) → A.Write graph i → i ≤ w
+  own i h = omega only ((ltb-eq-true_iff _ _).0 h.1)
+
+  mod _ (le : v ≤ w) where
+    pub earlier : (i : ℕ) → A.Read graph i → src i < i
+    earlier i r = aux (ltb w i) refl
+      where
+        aux : (b : Bool) → ltb w i ≡ b → cond b v (i - 1) < i
+        aux true ev = omega only (le, (ltb-eq-true_iff _ _).0 ev)
+        aux false _ = omega only ((ltb-eq-true_iff _ _).0 r.1)
+
+    abbrev pub allowed : A.Arm graph
+    allowed = record {
+        source = λ i r. (omega only (r.0, earlier i r),
+            (ltb-eq-true_iff _ _).1 (omega only (r.0, earlier i r)));
+        location = λ _ _. refl; value = λ _ _. refl;
+        unique = λ _ _ _ _ _ eq. eq; ob = order;
+        external = λ x bad. omega only ((ltb-eq-true_iff _ _).0 bad);
+        trans = λ x y z a b. (ltb-eq-true_iff _ _).1 (omega only
+            ((ltb-eq-true_iff _ _).0 a, (ltb-eq-true_iff _ _).0 b));
+        aob = λ i r. (ltb-eq-true_iff _ _).1 (omega only (earlier i r.0));
+        bob = λ x y _ _ po _. absurd (omega only (po.0, po.1));
+        rfe = λ i _ _. (ltb-eq-true_iff _ _).1 omega;
+        coe_edge = λ i j co _. (ltb-eq-true_iff _ _).1 (omega only co.3);
+        fre = λ i j f _. (ltb-eq-true_iff _ _).1 (omega only f.1.3);
+        coRW = λ i r _ h. omega only (h, earlier i r);
+        coWW = λ i j _ po. omega only (po.0, po.1);
+        coWR = λ i j _ po. omega only (po.0, po.1);
+        atomic = λ i k rmw f co. absurd (omega only
+            (writer i (own i rmw.1), f.1.3, co.3));
+    }
+
+    mod _ (small : w < X.width) where
+      abbrev pub packet : X.Packet w
+      packet = record {
+        p = graph; legal = allowed; f = λ i. i;
+        valid = λ i h. (omega only h, (ltb-eq-true_iff _ _).1 (omega only h));
+        address = λ _ _. refl; rank = λ _ _. refl; start = refl;
+        fetch = λ i h. (omega only h, (ltb-eq-true_iff _ _).1 omega);
+        order = λ _ _. (refl, refl);
+        effect = λ i h. sym (mod-eq_of_lt (omega only (small, h, writer (suc i) h))
+            ∙ ap (λ j. j + 1) (writer (suc i) h) ∙ plus i);
+      }
+        where
+          plus : (i : ℕ) → (suc i - 1) + 1 ≡ suc i
+          plus i = omega
+
+      pub sample : (floor : ℕ) → floor ≤ v → X.Sample w packet floor (suc w)
+      sample floor low = record {
+        read = (omega, (ltb-eq-true_iff _ _).1 omega); acquire = refl; same = refl;
+        closed = λ j r _. own j r;
+        edge = λ _. ((λ bad. omega only (le, low, bad)),
+            (ltb-eq-true_iff _ _).1 (omega only (low, last)));
+      }
+
+      pub result : packet.p.observed (suc w) ≡ v
+      result = last

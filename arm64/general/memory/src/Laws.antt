@@ -1,0 +1,151 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- These results do not require all program order to be covered.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Bool use true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from GeneralMemory.Relations use Program, Arm, Event, R, W, Active, Guard, slot, Read,
+    Write, Rmw, Po, Co, Fr, Int, Ext, before_release, after_acquire
+
+pub split : (p : Program) (i j : ℕ) → Int p i j ⊎ Ext p i j
+split p i j =
+    let cases : (p.owner i ≡ p.owner j) ⊎ (p.owner i < p.owner j) ⊎ (p.owner j < p.owner i) =
+          omega in
+    elim cases [
+      | inl same ↦ inl same
+      | inr ne ↦ inr (λ eq. omega only (eq, ne))
+    ]
+
+mod _ (p : Program) (g : Arm p) where
+  pub internal_rf : (i : ℕ) → Read p i → Int p (p.src i) i → p.src i < i
+  internal_rf i r within =
+      let cases : (p.src i < i) ⊎ (i ≤ p.src i) = omega in
+      elim cases [
+        | inl lt ↦ lt
+        | inr le ↦ absurd (g.coRW i r within le)
+      ]
+
+  pub internal_co : (i j : ℕ) → Co p i j → Int p i j → i < j
+  internal_co i j edge within =
+      let cases : (i < j) ⊎ (i ≡ j) ⊎ (j < i) = omega in
+      elim cases [
+        | inl lt ↦ lt
+        | inr (inl eq) ↦ absurd (omega only (ap p.rank eq, edge.3))
+        | inr (inr gt) ↦ absurd (g.coWW i j edge (sym within, gt))
+      ]
+
+  pub internal_fr : (i j : ℕ) → Fr p i j → Int p i j → i ≤ j
+  internal_fr i j edge within =
+      let cases : (i ≤ j) ⊎ (j < i) = omega in
+      elim cases [
+        | inl le ↦ le
+        | inr gt ↦ absurd (g.coWR i j edge (sym within, gt))
+      ]
+
+  -- The internal exception would require a middle write in the
+  -- worker thread at a slot at least i and simultaneously below i.
+  pub no_gap : (i k : ℕ) → Rmw p i → Fr p i k → Co p k i → ⊥
+  no_gap i k rmw after prior =
+      let (j, f, inside, co, same) = g.atomic i k rmw after prior in
+      omega only (internal_fr i j f inside, internal_co j i co same)
+
+  -- Rule out own-write and later-write sources, even on a thread
+  -- that may write this same location any number of times.
+  pub preceding : (i : ℕ) → Rmw p i → Co p (p.src i) i
+  preceding i a =
+      let w = g.source i a.0 in
+      let loc = g.location i a.0 in
+      let cases : (p.rank (p.src i) < p.rank i) ⊎ (p.rank (p.src i) ≡ p.rank i)
+            ⊎ (p.rank i < p.rank (p.src i)) = omega in
+      elim cases [
+        | inl lt ↦ (w, a.1, loc, lt)
+        | inr (inl eq) ↦
+            let self = g.unique (p.src i) i w a.1 loc eq in
+            absurd (g.coRW i a.0 (ap p.owner self) (omega only self))
+        | inr (inr later) ↦
+            let reverse : Co p i (p.src i) = (a.1, w, sym loc, later) in
+            elim (split p (p.src i) i) [
+              | inl same ↦ absurd (g.coWW i (p.src i) reverse (same, internal_rf i a.0 same))
+              | inr ext ↦
+                  let c = g.coe_edge i (p.src i) reverse (λ e. ext (sym e)) in
+                  let r = g.rfe i a.0 ext in
+                  absurd (g.external (R i) (g.trans (R i) (W i) (R i) (g.aob i a)
+                    (g.trans (W i) (W (p.src i)) (R i) c r)))
+            ]
+      ]
+
+  pub immediate : (i : ℕ) → Rmw p i → Co p (p.src i) i
+      × ((k : ℕ) → Co p (p.src i) k → Co p k i → ⊥)
+  immediate i a = (preceding i a, λ k c d. no_gap i k a (a.0, c) d)
+
+  -- Any chain of ordered-before edges ending at an external
+  -- payload read excludes a coherence-older source.
+  pub visible : (w r : ℕ) → Write p w → Read p r → p.loc w ≡ p.loc r → Ext p r w
+      → g.ob (W w) (R r) ≡ true → p.rank w ≤ p.rank (p.src r)
+  visible w r put get same ext edge =
+      let cases : (p.rank w ≤ p.rank (p.src r)) ⊎ (p.rank (p.src r) < p.rank w) = omega in
+      elim cases [
+        | inl le ↦ le
+        | inr lt ↦
+            let bad : Fr p r w = (get, (g.source r get, put, g.location r get ∙ sym same, lt)) in
+            absurd (g.external (W w) (g.trans (W w) (R r) (W w) edge (g.fre r w bad ext)))
+      ]
+
+  -- Cross-thread handoff through a specified reads-from edge. Either
+  -- side may use a suitable DMB instead of acquire or release.
+  pub handoff : (w a r : ℕ) → Write p w → Read p a → Read p r → p.loc w ≡ p.loc r
+      → Po p w (p.src a) → Po p a r → Ext p (p.src a) a
+      → Guard p (W w) (W (p.src a)) → Guard p (R a) (R r)
+      → p.rank w ≤ p.rank (p.src r)
+  handoff w a r put signal get same first last across pre post =
+      let one = g.bob (W w) (W (p.src a)) put (g.source a signal) first pre in
+      let two = g.rfe a signal across in
+      let three = g.bob (R a) (R r) signal get last post in
+      let chain = g.trans (W w) (R a) (R r)
+            (g.trans (W w) (W (p.src a)) (R a) one two) three in
+      visible w r put get same (λ eq. across (sym first.0 ∙ sym eq ∙ sym last.0)) chain
+
+  pub message : (w a r : ℕ) → Write p w → Read p a → Read p r → p.loc w ≡ p.loc r
+      → Po p w (p.src a) → Po p a r → Ext p (p.src a) a
+      → p.release (p.src a) ≡ true → p.acquire a ≡ true
+      → p.rank w ≤ p.rank (p.src r)
+  message w a r put signal get same first last across release acquire =
+      handoff w a r put signal get same first last across
+        (before_release (W w) (p.src a) release) (after_acquire a (R r) acquire)
+
+-- A mixed chain may carry publication through any number of different
+-- addresses. In particular, an RMW relay needs no acquire/release
+-- tags of its own when both communication edges are external.
+pub data Relay (p : Program) : Event → Event → Type 0 where
+  local : (x y : Event) → Active p x → Active p y → Po p (slot x) (slot y)
+      → Guard p x y → Relay p x y
+  transfer : (i : ℕ) → Read p i → Ext p (p.src i) i → Relay p (W (p.src i)) (R i)
+  update : (i : ℕ) → Rmw p i → Relay p (R i) (W i)
+  compose : {x y z : Event} → Relay p x y → Relay p y z → Relay p x z
+
+mod _ (p : Program) (g : Arm p) where
+  pub follows : {x y : Event} → Relay p x y → g.ob x y ≡ true
+  follows (local x y a b po guard) = g.bob x y a b po guard
+  follows (transfer i r ext) = g.rfe i r ext
+  follows (update i a) = g.aob i a
+  follows (compose a b) = g.trans _ _ _ (follows a) (follows b)
+
+  pub relay : (w r : ℕ) → Write p w → Read p r → p.loc w ≡ p.loc r → Ext p r w
+      → Relay p (W w) (R r) → p.rank w ≤ p.rank (p.src r)
+  relay w r put get same ext path = visible p g w r put get same ext (follows path)
+
+  -- If no later write exists at this location the actual payload,
+  -- rather than just its coherence rank, is determined.
+  pub delivered : (w r : ℕ) → Write p w → Read p r → p.loc w ≡ p.loc r → Ext p r w
+      → Relay p (W w) (R r) → ((k : ℕ) → Co p w k → ⊥)
+      → p.observed r ≡ p.stored w
+  delivered w r put get same ext path final =
+      let bound = relay w r put get same ext path in
+      let loc = same ∙ sym (g.location r get) in
+      let choices : (p.rank w ≡ p.rank (p.src r)) ⊎ (p.rank w < p.rank (p.src r)) =
+            omega only bound in
+      elim choices [
+        | inl eq ↦ g.value r get ∙ ap p.stored (sym (g.unique w (p.src r)
+            put (g.source r get) loc eq))
+        | inr lt ↦ absurd (final (p.src r) (put, g.source r get, loc, lt))
+      ]

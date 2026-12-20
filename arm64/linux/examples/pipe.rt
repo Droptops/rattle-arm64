@@ -1,0 +1,20 @@
+fn worker_1(p: u64) -> u64 {
+    let sent = sys_write(rt_load(p + 4, 4), p + 8, 1);
+    sys_close(rt_load(p + 4, 4));
+    sent
+}
+
+fn main() -> u8 {
+    let p = rt_map_pages(4096);
+    if p == 0 { return 1; }
+    if sys_pipe2(p, 0) != 0 { rt_unmap_pages(p, 4096); return 2; }
+    rt_store(p + 8, 1, 42);
+    let t = rt_spawn(1, p);
+    if t == 0 { return 3; }
+    let n = sys_read(rt_load(p, 4), p + 9, 1);
+    sys_close(rt_load(p, 4));
+    let sent = rt_join(t);
+    let byte = rt_load(p + 9, 1);
+    rt_unmap_pages(p, 4096);
+    if sent == 1 && n == 1 { byte as u8 } else { 4 }
+}

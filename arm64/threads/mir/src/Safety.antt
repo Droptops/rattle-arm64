@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Adequacy covers every finite prefix and every initial placement.
+-- In particular, no run can fault, even under arbitrary scheduling.
+from Prim.Native.Nat use ℕ
+from RattleArmProof.Fair use source
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use IsSafe, Shows, Status, exited, has_aborted, has_returned
+from RattleContracts.Main {0} use guarantee_for
+from RattleDenotation.Platform use Event, calls_in
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use Outcome, aborted, faulted, halted, returned, stopped
+from RattleSep.Conclusion use IsPermitted
+from RattleThreadMir.Guarantee use adequate, executable
+from RattleThreadMir.Program use a_byte, program_at
+from std.Bool use false≢true
+from std.List use List
+from std.Logic use inl, inr, ∥∥₁_map
+from std.Path use subst, ◌≡◌
+
+abbrev Observation : Outcome → List Event → Type 0
+Observation how trace =
+    (status : Status) × (shown : List Event) × Shows (halted how trace) status shown
+
+returning : (trace : List Event) (v : Value) (n : ℕ) → a_byte n ≡ v → Observation (returned v) trace
+returning trace v n is_byte = (exited n, calls_in trace,
+    subst (λ value. Shows (halted (returned value) trace) (exited n) (calls_in trace)) is_byte
+      has_returned)
+
+can_show : (how : Outcome) (trace : List Event)
+    → IsPermitted (guarantee_for executable) how trace
+    → Observation how trace
+can_show (returned v) trace allowed = elim allowed.lower [
+  | inl first ↦ returning trace v 1 first
+  | inr other ↦ elim other [
+    | inl second ↦ returning trace v 2 second
+    | inr success ↦ returning trace v 42 success
+  ]
+]
+can_show stopped _ allowed = elim allowed.5 [
+  | inl never ↦ absurd (false≢true never)
+  | inr never ↦ absurd never.lower
+]
+can_show (aborted _) _ _ = (_, _, has_aborted)
+can_show faulted _ never = absurd never.lower
+
+pub safe : IsSafe (source (program_at 42) 2 defaults)
+safe how trace (first, starts, steps) =
+    ∥∥₁_map ((adequate.keeps first starts).outcome how trace steps) (can_show how trace)

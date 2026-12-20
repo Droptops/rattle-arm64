@@ -1,0 +1,15 @@
+{
+  "name": "RattleArmLinux",
+  "mounts": {
+    "RattleArm": "../../frontend",
+    "RattleReference": "../../../rattle/reference",
+    "RattleLanguage": "../../../rattle/logic/semantics/language",
+    "native": "../../../antt/lib/native",
+    "std": "../../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

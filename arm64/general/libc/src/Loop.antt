@@ -1,0 +1,204 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A certificate for all finite repetitions. Require exactly those registers
+-- and memory cells that are live across the trap. Unlisted state is arbitrary.
+from GlibcJoin.Machine use CPU, Atomic, acquire, casa, ldset, barrier, swap_release, run, store,
+    set, boundary, syscall, resume, D
+from GlibcJoin.Join use pd, self, stack, dest, back, tid, loader, node, used, cache, lock, wait, ready
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+abbrev Slots : Type 0
+Slots = List (ℕ × ℕ)
+
+abbrev patch : Slots → (ℕ → ℕ) → ℕ → ℕ
+patch [] f = f
+patch ((a, v) ∷ rest) f = set (patch rest f) a v
+
+abbrev matches : Slots → (ℕ → ℕ) → Type 0
+matches [] _ = Unit
+matches ((a, v) ∷ rest) f = (f a ≡ v) × matches rest f
+
+abbrev auto : (l : Slots) (f : ℕ → ℕ) → Slots
+auto [] _ = []
+auto ((a, _) ∷ tail) f = (a, f a) ∷ auto tail f
+
+spec : (l : Slots) (f : ℕ → ℕ) → auto l f ≡ l → matches l f
+spec [] _ _ = tt
+spec ((a, v) ∷ tail) f eq =
+    let head : Slots → ℕ = elim [ | [] ↦ 0 | (_, b) ∷ _ ↦ b ] in
+    let rest : Slots → Slots = elim [ | [] ↦ [] | _ ∷ more ↦ more ] in
+    (ap head eq, spec tail f (ap rest eq))
+
+fixed : (l : Slots) (f : ℕ → ℕ) → matches l f → patch l f ≡ f
+fixed [] _ _ = refl
+fixed ((a, v) ∷ tail) f (head, more) =
+    let same : (i : ℕ) → cond (eqb a i) (f a) (f i) ≡ f i =
+          λ i. grind_qf in
+    (λ j. set (fixed tail f more j) a (sym head j)) ∙ (λ j i. same i j)
+
+pub data Slot : Type 0 where
+  save skip : Slot
+
+abbrev pub pointer : Slot → ℕ
+pointer save = dest
+pointer skip = 0
+
+abbrev pub expected : Slot → ℕ → ℕ
+expected save a = a
+expected skip _ = 31337
+
+abbrev regs : Slot → Slots
+regs slot = [ (0, tid), (1, 265), (2, 12345), (3, 0), (4, 0), (5, 0xffffffff),
+         (6, 0), (8, 98), (22, pointer slot), (23, 0), (24, 0), (25, 75),
+         (26, stack - 120), (27, 0x80001b), (28, 0x80001c), (31, stack - 192) ]
+
+abbrev ram : Slots
+ram = [ (0x1bdf8f, 1), (0x1afe88, 0x400000), (0x400000, 0xabad1dea),
+        (0x1b7528, 0), (0x1affa8, loader), (0x1b0098, 0x2800000),
+        (used, node), (used + 8, node), (node, used), (node + 8, used),
+        (cache, cache), (cache + 8, cache), (loader + 4480, 0), (lock, 0),
+        (pd + 1176, 0x810000), (pd + 1200, 0), (pd + 1042, 0), (tid, 12345),
+        (dest, 31337), (self + 264, 2), (self + 248, stack - 120),
+        (stack - 192, stack - 80), (stack - 184, 0x871a8),
+        (stack - 176, pd), (stack - 160, tid),
+        (stack - 96, 0), (stack - 88, 0xabad1dea),
+        (stack - 80, 0x80001d), (stack - 72, back), (stack - 64, 0x800013),
+        (stack - 56, 0x800014), (stack - 48, 0x800015), (stack - 40, 0x800016),
+        (stack - 32, 0x800017), (stack - 24, 0x800018), (stack - 16, 0x800019),
+        (stack - 8, 0x80001a) ]
+
+abbrev pub Pending : Slot → CPU → Type 0
+Pending slot c = (c.pc ≡ 0x81d00) × (c.status ≡ syscall) × (c.tp ≡ self + 0x740)
+    × (auto (regs slot) c.reg ≡ regs slot) × (auto ram c.ram ≡ ram)
+
+pub entered : (slot : Slot) → Pending slot (wait (pointer slot))
+entered slot = (refl, refl, refl, refl, refl)
+
+abbrev pub mask : Slot → CPU → CPU
+mask slot c = record c {
+  pc = 0x81d00; status = syscall; tp = self + 0x740;
+  reg = patch (regs slot) c.reg; ram = patch ram c.ram;
+}
+
+pub same : (slot : Slot) (c : CPU) → Pending slot c → c ≡ mask slot c
+same slot c h = λ j. record c {
+  pc = h.0 j; status = h.1 j; tp = h.2 j;
+  reg = sym (fixed (regs slot) c.reg (spec (regs slot) c.reg h.3)) j;
+  ram = sym (fixed ram c.ram (spec ram c.ram h.4)) j;
+}
+
+abbrev pub retry : CPU → ℕ → CPU
+retry c err = run 300 (resume c c.pc err)
+
+-- Linux may interrupt a wait, wake it, or report that the expected value
+-- no longer matched. Without a clear, a retry must still pass LDAR.
+pub data Reply : Type 0 where
+  wake interrupt mismatch : Reply
+
+abbrev pub code : Reply → ℕ
+code wake = 0
+code interrupt = D - 4
+code mismatch = D - 11
+
+abbrev pub off : Atomic
+off = casa 4 (self + 264) 2 0 2
+abbrev on : Atomic
+on = casa 4 (self + 264) 0 2 0
+
+abbrev pub Again : Slot → CPU → CPU → Type 0
+Again slot c next = Pending slot next × (next.atomic ≡ on ∷ acquire tid 12345 ∷ off ∷ c.atomic)
+
+again : (slot : Slot) (c : CPU) → (e : Reply) → Again slot (mask slot c) (retry (mask slot c) (code e))
+again slot c wake = ((refl, refl, refl, refl, refl), refl)
+again slot c interrupt = ((refl, refl, refl, refl, refl), refl)
+again slot c mismatch = ((refl, refl, refl, refl, refl), refl)
+
+pub retrying : (slot : Slot) (c : CPU) → Pending slot c → (e : Reply) → Again slot c (retry c (code e))
+retrying slot c h e = subst (λ q. Again slot q (retry q (code e))) (sym (same slot c h)) (again slot c e)
+
+abbrev pub repeat : CPU → List Reply → CPU
+repeat c [] = c
+repeat c (e ∷ rest) = repeat (retry c (code e)) rest
+
+pub repeated : (slot : Slot) (c : CPU) → (es : List Reply) → Pending slot c → Pending slot (repeat c es)
+repeated slot c [] h = h
+repeated slot c (e ∷ rest) h = repeated slot (retry c (code e)) rest (retrying slot c h e).0
+
+-- The environment supplies publication, worker exiting flag, and the
+-- kernel clear-child-tid effect. The only changes visible to the parent
+-- before glibc executes the next instruction are these and the SVC reply.
+abbrev pub cleared : CPU → ℕ → CPU
+cleared c answer = store (store (store c (pd + 1064) answer) (pd + 264) 16) tid 0
+
+abbrev pub finish : CPU → ℕ → Reply → CPU
+finish c answer e = retry (cleared c answer) (code e)
+
+abbrev saved : Slots
+saved = [ (0, 0), (19, 0x800013), (20, 0x800014), (21, 0x800015),
+          (22, 0x800016), (23, 0x800017), (24, 0x800018), (25, 0x800019),
+          (26, 0x80001a), (27, 0x80001b), (28, 0x80001c), (29, 0x80001d),
+          (30, back), (31, stack) ]
+
+abbrev freed : ℕ → Slots
+freed value = [ (tid, 0xffffffff), (pd + 264, 48), (dest, value),
+                (self + 248, 0), (self + 264, 0),
+                (used, used), (used + 8, used), (cache, node), (cache + 8, node),
+                (node, cache), (node + 8, cache), (lock, 0), (loader + 4488, 0),
+                (loader + 4480, 0x810000) ]
+
+-- Atomic and barrier log is newest first.
+abbrev released : List Atomic → List Atomic
+released log = swap_release lock 0 1 ∷ barrier ∷ barrier ∷ barrier ∷ barrier ∷ barrier
+    ∷ casa 4 lock 0 1 0 ∷ ldset (pd + 264) 32 16 ∷ acquire tid 0 ∷ log
+
+abbrev pub Returned : ℕ → List Atomic → CPU → Type 0
+Returned value log c = (c.pc ≡ back) × (c.status ≡ boundary)
+    × (auto saved c.reg ≡ saved) × (auto (freed value) c.ram ≡ freed value)
+    × (c.atomic ≡ released log)
+
+abbrev first : Atomic
+first = casa 8 (pd + 1056) self 0 0
+
+pub initial_log : (slot : Slot) → (wait (pointer slot)).atomic ≡ [ on, acquire tid 12345, first ]
+initial_log _ = refl
+
+pub fast : (a : ℕ) → Returned a [ first ] (ready a dest)
+fast a = (refl, refl, refl, refl, refl)
+
+pub discarded : (a : ℕ) → Returned 31337 [ first ] (ready a 0)
+discarded a = (refl, refl, refl, refl, refl)
+
+exits : (slot : Slot) (c : CPU) (a : ℕ) (e : Reply)
+    → Returned (expected slot a) (off ∷ c.atomic) (finish (mask slot c) a e)
+exits save c a wake = (refl, refl, refl, refl, refl)
+exits save c a interrupt = (refl, refl, refl, refl, refl)
+exits save c a mismatch = (refl, refl, refl, refl, refl)
+exits skip c a wake = (refl, refl, refl, refl, refl)
+exits skip c a interrupt = (refl, refl, refl, refl, refl)
+exits skip c a mismatch = (refl, refl, refl, refl, refl)
+
+pub returns : (slot : Slot) (c : CPU) → Pending slot c → (a : ℕ) (e : Reply)
+    → Returned (expected slot a) (off ∷ c.atomic) (finish c a e)
+returns slot c h a e =
+    subst (λ q. Returned (expected slot a) (off ∷ q.atomic) (finish q a e))
+      (sym (same slot c h)) (exits slot c a e)
+
+abbrev pub joined_state : Slot → List Reply → CPU
+joined_state slot es = repeat (wait (pointer slot)) es
+
+abbrev pub Joined : Slot → List Reply → ℕ → Reply → Type 0
+Joined slot es answer final =
+    let c = joined_state slot es in
+    Returned (expected slot answer) (off ∷ c.atomic) (finish c answer final)
+
+pub joined : (slot : Slot) (es : List Reply) (a : ℕ) (final : Reply)
+    → Joined slot es a final
+joined slot es a final =
+    returns slot (joined_state slot es)
+      (repeated slot (wait (pointer slot)) es (entered slot)) a final
+
+pub joined_null : (es : List Reply) (final : Reply) → Joined skip es 0 final
+joined_null es final = joined skip es 0 final

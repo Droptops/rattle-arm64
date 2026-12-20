@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Verify the linked dispatcher with an independent decoder. The worker
+-- number and payload are universal inputs, not sampled register values.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌<◌, ◌≤◌
+use ArmTranslation.Layout as A
+from native.Bool use eqb, eqb-eq-true_iff, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌, and-eq-true_iff
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ◌≡◌
+
+pub data Outcome : Type 0 where
+  fault trap : Outcome
+  call : (target payload : ℕ) → Outcome
+
+abbrev pub relative : ℕ → ℕ → ℕ → ℕ
+relative pc range d = cond (ltb d (range / 2)) (pc + d)
+    (cond (leb (range - d) pc) (pc - (range - d)) A.invalid)
+
+abbrev pub target : ℕ → ℕ → ℕ
+target pc w = relative pc 0x80000 (w / 32 % 0x80000)
+
+abbrev pub main : ℕ → ℕ → ℕ
+main pc w = cond (eqb (w / 0x4000000) 5)
+    (relative pc 0x4000000 (w % 0x4000000)) A.invalid
+
+abbrev pub literal : ℕ → ℕ
+literal w = w / 1024 % 4096
+
+abbrev legal : ℕ → ℕ → Bool
+legal cmp branch = eqb cmp (0xf100013f + 1024 * literal cmp)
+    && eqb branch (0x54000000 + 32 * (branch / 32 % 0x80000))
+
+abbrev end : ℕ → ℕ → Bool
+end x y = eqb x 0xd4200000 && eqb y 0x17ffffff
+
+abbrev pub scan : ℕ → List ℕ → ℕ → ℕ → Outcome
+scan _ [ a, b ] _ _ = cond (end a b) trap fault
+scan pc (a ∷ b ∷ rest) key arg =
+    cond (legal a b)
+        (cond (eqb key (literal a)) (call (target (pc + 1) b) arg)
+          (scan (pc + 2) rest key arg)) fault
+scan _ _ _ _ = fault
+
+abbrev prefix : ℕ → ℕ → Bool
+prefix x y = eqb x 0xaa0003e9 && eqb y 0xaa0103e0
+
+abbrev pub run : ℕ → List ℕ → ℕ → ℕ → Outcome
+run pc (x ∷ y ∷ body) key arg =
+    cond (prefix x y) (scan (pc + 2) body key arg) fault
+run _ _ _ _ = fault
+
+abbrev pub route : A.Link → List (ℕ × ℕ) → ℕ → ℕ → Outcome
+route _ [] _ _ = trap
+route link ((k, id) ∷ tail) key arg =
+    cond (eqb key k) (call (link.symbol id) arg) (route link tail key arg)
+
+-- Decode the branch destination from the actual signed immediate.
+abbrev pub matches : A.Link → ℕ → List ℕ → List (ℕ × ℕ) → Bool
+matches _ _ [ a, b ] [] = end a b
+matches link pc (a ∷ b ∷ c ∷ rest) ((k, id) ∷ tail) =
+    legal a b && (eqb (literal a) k && (eqb (target (pc + 1) b) (link.symbol id)
+      && (ltb (link.symbol id) A.invalid && matches link (pc + 2) (c ∷ rest) tail)))
+matches _ _ _ _ = false
+
+abbrev pub checked : A.Link → ℕ → List ℕ → List (ℕ × ℕ) → Bool
+checked link pc (x ∷ y ∷ body) table = prefix x y && matches link (pc + 2) body table
+checked _ _ _ _ = false
+
+mod _ (link : A.Link) (key arg : ℕ) where
+  follow : (pc : ℕ) (code : List ℕ) (table : List (ℕ × ℕ))
+      → matches link pc code table ≡ true → scan pc code key arg ≡ route link table key arg
+  follow pc [ a, b ] [] ok = ap (λ bit. cond bit trap fault) ok
+  follow pc (a ∷ b ∷ c ∷ rest) ((k, id) ∷ tail) ok =
+      let (legal_word, u) = (and-eq-true_iff _ _).0 ok in
+      let (num, v) = (and-eq-true_iff _ _).0 u in
+      let (dst, w) = (and-eq-true_iff _ _).0 v in
+      let (_, next) = (and-eq-true_iff _ _).0 w in
+      let num_eq = (eqb-eq-true_iff _ _).0 num in
+      let dst_eq = (eqb-eq-true_iff _ _).0 dst in
+      let later = follow (pc + 2) (c ∷ rest) tail next in
+      λ i. cond (legal_word i)
+        (cond (eqb key (num_eq i)) (call (dst_eq i) arg) (later i)) fault
+  follow _ _ _ impossible = cc only impossible
+
+  pub correct : (pc : ℕ) (words : List ℕ) (table : List (ℕ × ℕ))
+      → checked link pc words table ≡ true → run pc words key arg ≡ route link table key arg
+  correct pc (x ∷ y ∷ body) table ok =
+      let (moves, rest) = (and-eq-true_iff _ _).0 ok in
+      let next = follow (pc + 2) body table rest in
+      λ i. cond (moves i) (next i) fault
+  correct _ _ _ bad = cc only bad
+
+-- Every local has a disjoint 64-bit slot and a byte in the flag array.
+pub record Frame (n : ℕ) : Type 0 where
+  pub encodable : A.frame n < 4096
+  pub aligned : A.frame n % 16 ≡ 0
+  pub capacity : 9 * n ≤ A.frame n
+  pub separate : (i k : ℕ) → i < n → k < n → 8 * i + 8 ≤ A.flag n k
+  pub flags : (i : ℕ) → i < n → A.flag n i < A.frame n
+  pub distinct : (i k : ℕ) → i < k → 8 * i + 8 ≤ 8 * k
+
+pub stack : (n : ℕ) → n ≤ 453 → Frame n
+stack n bound = record {
+  encodable = omega only bound;
+  aligned = omega;
+  capacity = omega;
+  separate = λ i k inside _. omega only inside;
+  flags = λ i inside. omega only inside;
+  distinct = λ i k before. omega only before;
+}

@@ -1,0 +1,280 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Abstract accounting for the pthread version. Each granted worker moves
+-- through add, wake, retirement and join in that order. Identical workers
+-- are counted by phase. This is independent of libc, C and the ELF proofs.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
+from native.Bool use eqb, ltb
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub limit : ℕ
+limit = 4294967296
+
+pub record Pool : Type 0 where
+  pub made : ℕ
+  pub word : ℕ
+  pub woken : ℕ
+  pub retired : ℕ
+  pub joined : ℕ
+  pub receipts : List ℕ
+
+abbrev pub empty : Pool
+empty = record { made = 0; word = 0; woken = 0; retired = 0; joined = 0; receipts = [] }
+
+abbrev pub more : Pool → Pool
+more p = record p { made = suc p.made }
+
+-- Capture the old value in modification order, newest first.
+abbrev pub increment : Pool → Pool
+increment p = record p { word = suc p.word % limit; receipts = p.word ∷ p.receipts }
+
+abbrev pub signal : Pool → Pool
+signal p = record p { woken = suc p.woken }
+
+abbrev pub leave : Pool → Pool
+leave p = record p { retired = suc p.retired }
+
+abbrev pub collect : Pool → Pool
+collect p = record p { joined = suc p.joined }
+
+pub data Phase : Type 0 where
+  creating : Phase
+  draining : (status : ℕ) → Phase
+
+-- Histories after a successful mmap, while the page is live. Failure to
+-- create a worker ends the creation loop even if a value is already visible.
+pub data Live (n : ℕ) : Phase → Pool → Type 0 where
+  mapped : Live n creating empty
+  created : {p : Pool} → Live n creating p → p.made < n → Live n creating (more p)
+  refused : {p : Pool} → Live n creating p → p.made < n → Live n (draining 2) p
+  observed : {p : Pool} → Live n creating p → p.made ≡ n
+      → (seen : ℕ) → 0 < seen → seen ≤ p.word → Live n (draining 42) p
+  added : {s : Phase} {p : Pool} → Live n s p → p.word < p.made → Live n s (increment p)
+  woke : {s : Phase} {p : Pool} → Live n s p → p.woken < p.word → Live n s (signal p)
+  returned : {s : Phase} {p : Pool} → Live n s p → p.retired < p.woken → Live n s (leave p)
+  joined : {rc : ℕ} {p : Pool} → Live n (draining rc) p → p.joined < p.retired
+      → Live n (draining rc) (collect p)
+
+pub data Exit (n : ℕ) : (status : ℕ) → Pool → Type 0 where
+  no_page : Exit n 1 empty
+  unmapped : {rc : ℕ} {p : Pool} → Live n (draining rc) p → p.joined ≡ p.made → Exit n rc p
+
+abbrev pub tickets : ℕ → List ℕ
+tickets zero = []
+tickets (suc n) = n ∷ tickets n
+
+abbrev valid_phase : ℕ → Phase → ℕ → Type 0
+valid_phase _ creating _ = Unit
+valid_phase n (draining rc) count =
+    ((rc ≡ 2) × count < n) ⊎ ((rc ≡ 42) × (count ≡ n))
+
+pub record Invariant (n : ℕ) (s : Phase) (p : Pool) : Type 0 where
+  pub count : p.made ≤ n
+  pub writes : p.word ≤ p.made
+  pub signals : p.woken ≤ p.word
+  pub returns : p.retired ≤ p.woken
+  pub joins : p.joined ≤ p.retired
+  pub exact : p.receipts ≡ tickets p.word
+  pub outcome : valid_phase n s p.made
+
+mod _ (n : ℕ) (small : n < limit) where
+  pub invariant : {s : Phase} {p : Pool} → Live n s p → Invariant n s p
+  invariant mapped = record {
+    count = omega; writes = omega; signals = omega; returns = omega; joins = omega;
+    exact = refl; outcome = tt;
+  }
+  invariant (created h allowed) =
+      let a = invariant h in
+      record {
+        count = omega; writes = omega only a.writes; signals = a.signals; returns = a.returns;
+        joins = a.joins; exact = a.exact; outcome = tt;
+      }
+  invariant (refused h short) =
+      let a = invariant h in
+      record {
+        count = a.count; writes = a.writes; signals = a.signals; returns = a.returns;
+        joins = a.joins; exact = a.exact; outcome = inl (refl, short);
+      }
+  invariant (observed h all _ _ _) =
+      let a = invariant h in
+      record {
+        count = a.count; writes = a.writes; signals = a.signals; returns = a.returns;
+        joins = a.joins; exact = a.exact; outcome = inr (refl, all);
+      }
+  invariant (added {p} h allowed) =
+      let a = invariant h in
+      let nowrap : (increment p).word ≡ suc p.word =
+          mod-eq_of_lt (omega only (a.count, allowed, small)) in
+      record {
+        count = a.count; writes = omega only (allowed, nowrap);
+        signals = omega only (a.signals, nowrap); returns = a.returns; joins = a.joins;
+        exact = ap (λ rest. p.word ∷ rest) a.exact ∙ ap tickets (sym nowrap);
+        outcome = a.outcome;
+      }
+  invariant (woke h allowed) =
+      let a = invariant h in
+      record {
+        count = a.count; writes = a.writes; signals = omega; returns = omega only a.returns;
+        joins = a.joins; exact = a.exact; outcome = a.outcome;
+      }
+  invariant (returned h allowed) =
+      let a = invariant h in
+      record {
+        count = a.count; writes = a.writes; signals = a.signals; returns = omega;
+        joins = omega only a.joins; exact = a.exact; outcome = a.outcome;
+      }
+  invariant (joined h allowed) =
+      let a = invariant h in
+      record {
+        count = a.count; writes = a.writes; signals = a.signals; returns = a.returns;
+        joins = omega; exact = a.exact; outcome = a.outcome;
+      }
+
+abbrev pub occurrences : ℕ → List ℕ → ℕ
+occurrences _ [] = 0
+occurrences v (x ∷ rest) = cond (eqb v x) 1 0 + occurrences v rest
+
+abbrev pub expected : ℕ → ℕ → ℕ
+expected v bound = cond (ltb v bound) 1 0
+
+times : (v m : ℕ) → occurrences v (tickets m) ≡ expected v m
+times v zero = let e : ltb v 0 ≡ false = grind_qf in rw e
+times v (suc m) =
+    let cases : (v < m) ⊎ (v ≡ m) ⊎ (m < v) = omega in
+    let prev = times v m in
+    elim cases [
+      | inl earlier ↦
+        let a : eqb v m ≡ false = grind_qf in
+        let b : ltb v m ≡ true = grind_qf in
+        let c : ltb v (suc m) ≡ true = grind_qf in
+        rw (prev, a, b, c)
+      | inr (inl last) ↦
+        let a : eqb v m ≡ true = grind_qf in
+        let b : ltb v m ≡ false = grind_qf in
+        let c : ltb v (suc m) ≡ true = grind_qf in
+        rw (prev, a, b, c)
+      | inr (inr later) ↦
+        let a : eqb v m ≡ false = grind_qf in
+        let b : ltb v m ≡ false = grind_qf in
+        let c : ltb v (suc m) ≡ false = grind_qf in
+        rw (prev, a, b, c)
+    ]
+
+pub record Complete (n rc : ℕ) (p : Pool) : Type 0 where
+  pub result : ((rc ≡ 1) × (p ≡ empty)) ⊎ valid_phase n (draining rc) p.made
+  pub all_joined : p.joined ≡ p.made
+  pub all_retired : p.retired ≡ p.made
+  pub all_woke : p.woken ≡ p.made
+  pub exact_total : p.word ≡ p.made
+  pub each_once : (v : ℕ) → occurrences v p.receipts ≡ expected v p.made
+
+pub audit : (n : ℕ) → n < limit → (rc : ℕ) → (p : Pool) → Exit n rc p → Complete n rc p
+audit n small _ _ no_page = record {
+  result = inl (refl, refl); all_joined = refl; all_retired = refl;
+  all_woke = refl; exact_total = refl; each_once = λ v. times v 0;
+}
+audit n small rc p (unmapped live done) =
+    let a = invariant n small live in
+    let total : p.word ≡ p.made = omega only (done, a.joins, a.returns, a.signals, a.writes) in
+    record {
+      result = inr a.outcome;
+      all_joined = done;
+      all_retired = omega only (done, a.joins, a.returns, a.signals, a.writes);
+      all_woke = omega only (done, a.joins, a.returns, a.signals, a.writes);
+      exact_total = total;
+      each_once = λ v. ap (occurrences v) (a.exact ∙ ap tickets total) ∙ times v p.made;
+    }
+
+abbrev pub two : Pool
+two = record { made = 2; word = 2; woken = 2; retired = 2; joined = 2; receipts = [ 1, 0 ] }
+
+-- Both additions occur before any wake.
+pub raced : Exit 2 42 two
+raced =
+    let started : Live 2 creating (more (more empty)) = created (created mapped omega) omega in
+    let writes = added (added started omega) omega in
+    let ready = observed writes refl 1 omega omega in
+    let finished = returned (returned (woke (woke ready omega) omega) omega) omega in
+    unmapped (joined (joined finished omega) omega) refl
+
+-- Refusal can follow an already completed worker. One more is outstanding.
+pub partial : Exit 3 2 two
+partial =
+    let first : Live 3 creating (leave (signal (increment (more empty)))) =
+          returned (woke (added (created mapped omega) omega) omega) omega in
+    let short = refused (created first omega) omega in
+    let done = returned (woke (added (joined short omega) omega) omega) omega in
+    unmapped (joined done omega) refl
+
+-- Construct an actual way to finish from any draining state. Prioritize
+-- finishing fetches, then wake calls, returns and joins. This is an
+-- existence result. It does not require that a scheduler follow this order.
+pub data Cleanup : Pool → Pool → Type 0 where
+  ready : {p : Pool} → p.joined ≡ p.made → Cleanup p p
+  add_one : {p q : Pool} → p.word < p.made → Cleanup (increment p) q → Cleanup p q
+  wake_one : {p q : Pool} → p.woken < p.word → Cleanup (signal p) q → Cleanup p q
+  retire_one : {p q : Pool} → p.retired < p.woken → Cleanup (leave p) q → Cleanup p q
+  join_one : {p q : Pool} → p.joined < p.retired → Cleanup (collect p) q → Cleanup p q
+
+abbrev todo : Pool → ℕ
+todo p = (p.made - p.word) + (p.made - p.woken) + (p.made - p.retired) + (p.made - p.joined)
+
+mod _ (n : ℕ) (small : n < limit) (rc : ℕ) where
+  abbrev pub Finishes : Pool → Type 0
+  Finishes p = (q : Pool) × Cleanup p q × Exit n rc q × Complete n rc q × (p.made ≡ q.made)
+
+  closed : {p : Pool} → Live n (draining rc) p → p.joined ≡ p.made → Finishes p
+  closed {p} h same =
+      let done = unmapped h same in
+      (p, ready same, done, audit n small rc p done, refl)
+
+  finish : (k : ℕ) {p : Pool} → Live n (draining rc) p → todo p ≤ k → Finishes p
+  finish zero {p} h none =
+      let a = invariant n small h in
+      closed h (omega only (none, a.joins, a.returns, a.signals, a.writes))
+  finish (suc k) {p} h bounded =
+      let a = invariant n small h in
+      let choices : (p.word < p.made) ⊎ (p.woken < p.word) ⊎ (p.retired < p.woken)
+            ⊎ (p.joined < p.retired) ⊎ (p.joined ≡ p.made) =
+            omega only (a.joins, a.returns, a.signals, a.writes) in
+      elim choices [
+        | inl go ↦
+          let exact : (increment p).word ≡ suc p.word = mod-eq_of_lt (omega only (go, a.count, small)) in
+          let (q, path, done, all, eq) = finish k (added h go) (omega only (exact, bounded, go)) in
+          (q, add_one go path, done, all, eq)
+        | inr (inl go) ↦
+          let (q, path, done, all, eq) = finish k (woke h go) (omega only (go, a.writes, bounded)) in
+          (q, wake_one go path, done, all, eq)
+        | inr (inr (inl go)) ↦
+          let (q, path, done, all, eq) = finish k (returned h go)
+              (omega only (go, a.signals, a.writes, bounded)) in
+          (q, retire_one go path, done, all, eq)
+        | inr (inr (inr (inl go))) ↦
+          let (q, path, done, all, eq) = finish k (joined h go)
+              (omega only (go, a.returns, a.signals, a.writes, bounded)) in
+          (q, join_one go path, done, all, eq)
+        | inr (inr (inr (inr same))) ↦ closed h same
+      ]
+
+  pub can_finish : (p : Pool) → Live n (draining rc) p → Finishes p
+  can_finish p h = finish (todo p) h omega
+
+-- A schedule for each request count, and each possible refused prefix.
+abbrev pub waiting : ℕ → Pool
+waiting i = record empty { made = i }
+
+granted : (n i : ℕ) → i ≤ n → Live n creating (waiting i)
+granted n zero _ = mapped
+granted n (suc i) fits = created (granted n i (omega only fits)) (omega only fits)
+
+pub full : (n : ℕ) (small : n < limit) → 0 < n
+    → Finishes n small 42 (increment (waiting n))
+full n small positive = can_finish n small 42 (increment (waiting n))
+    (observed (added (granted n n omega) positive) refl 1 omega omega)
+
+pub declined : (n : ℕ) (small : n < limit) (i : ℕ) → i < n → Finishes n small 2 (waiting i)
+declined n small i prior = can_finish n small 2 (waiting i)
+    (refused (granted n i (omega only prior)) prior)

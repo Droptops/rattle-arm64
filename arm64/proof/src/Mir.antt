@@ -1,0 +1,210 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Deterministic execution of the reference frontend's scalar MIR.
+-- A private with_storage cell can only be accessed by directly dereferencing
+-- its binder. Its address cannot be copied, aliased, compared, or returned.
+-- None covers exhausted fuel, undefined arithmetic, and unsupported programs.
+-- This evaluator is not a proof of equivalence to the full interaction trees.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleLanguage.Operators use binary_value, cast_value, constant_value, unary_value
+from RattleLanguage.Options use bind, only_if, traverse, ◌>>=◌
+use RattleLanguage.Syntax as M
+from RattleLanguage.Value use Value, eqb_IntTy, to_bits
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from native.Bool use eqb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev unsigned : M.IntTy → Bool
+unsigned M.u8 = true
+unsigned M.u16 = true
+unsigned M.u32 = true
+unsigned _ = false
+
+abbrev scalar : M.Ty → Bool
+scalar M.unit = true
+scalar M.bool = true
+scalar (M.int kind) = unsigned kind
+scalar _ = false
+
+abbrev same : M.Ty → M.Ty → Bool
+same M.unit M.unit = true
+same M.bool M.bool = true
+same (M.int a) (M.int b) = unsigned a && eqb_IntTy a b
+same _ _ = false
+
+abbrev fits : M.Ty → Value → Bool
+fits M.unit Value.unit = true
+fits M.bool (Value.bool _) = true
+fits (M.int a) (Value.int b _) = unsigned a && eqb_IntTy a b
+fits _ _ = false
+
+abbrev lit : M.Ty → ℕ → Option Value
+lit t bits = cond (scalar t) (constant_value t bits) none
+
+abbrev as_bits : Value → Option ℕ
+as_bits Value.unit = some 0
+as_bits (Value.bool b) = some (cond b 1 0)
+as_bits (Value.int kind v) = only_if (unsigned kind) (to_bits kind v)
+as_bits _ = none
+
+pub data Cell : Type 0 where
+  plain : M.Ty → Option Value → Cell
+  slot : M.Ty → Option Value → Cell
+
+abbrev Locals : Type 0
+Locals = List Cell
+
+abbrev empty : List M.Ty → Locals
+empty [] = []
+empty (t ∷ rest) = plain t none ∷ empty rest
+
+abbrev start : List M.Ty → List Value → Locals → Option Locals
+start [] [] tail = some tail
+start (t ∷ ts) (v ∷ vs) tail = bind (start ts vs tail) λ rest.
+    only_if (fits t v) (plain t (some v) ∷ rest)
+start _ _ _ = none
+
+abbrev assign : Locals → ℕ → Value → Option Locals
+assign ls n v = bind (get_elem? ls n) (elim [
+  | plain t _ ↦ only_if (fits t v) (set ls n (plain t (some v)))
+  | _ ↦ none
+])
+
+abbrev allocate : Locals → ℕ → M.Ty → Option Locals
+allocate ls n ty = bind (get_elem? ls n) (elim [
+  | plain M.non_null none ↦ only_if (scalar ty) (set ls n (slot ty none))
+  | _ ↦ none
+])
+
+abbrev release : Locals → ℕ → Locals
+release ls n = set ls n (plain M.non_null none)
+
+abbrev store : Locals → ℕ → M.Ty → Value → Option Locals
+store ls n ty v = bind (get_elem? ls n) (elim [
+  | slot t _ ↦ only_if (same t ty && fits t v) (set ls n (slot t (some v)))
+  | _ ↦ none
+])
+
+abbrev read : Locals → M.Operand → Option Value
+read ls (M.constant ty bits) = lit ty bits
+read ls (M.copy n) = bind (get_elem? ls n) (elim [ plain _ v ↦ v | _ ↦ none ])
+
+abbrev read_as : Locals → M.Ty → M.Operand → Option Value
+read_as ls ty x = bind (read ls x) λ v. only_if (fits ty v) v
+
+abbrev eval : Locals → M.Rvalue → Option Value
+eval ls (M.operand x) = read ls x
+eval ls (M.load (M.deref (M.copy n) ty)) = bind (get_elem? ls n) (elim [
+  | slot t value ↦ cond (same t ty) value none
+  | _ ↦ none
+])
+eval ls (M.unary M.not ty x) = bind (read_as ls ty x) (unary_value M.not)
+eval ls (M.binary op ty x y) = bind (read_as ls ty x) λ a.
+    bind (read ls y) (binary_value op a)
+eval ls (M.cast a b x) = cond (scalar b) (bind (read_as ls a x) (cast_value b)) none
+eval _ _ = none
+
+abbrev function : ℕ → List Definition → Option M.Function
+function _ [] = none
+function id (of_code own f ∷ rest) =
+    cond (eqb id own) (only_if (eqb f.generics.parameter_count 0) f) (function id rest)
+function id (_ ∷ rest) = function id rest
+
+-- A block and a loop bind an exit depth. A branch or a private slot does not.
+-- Crossing a call boundary with exit or falling off a function is an error.
+pub data K : Type 0 where
+  outer : M.Ty → K
+  caller : M.Ty → ℕ → Locals → M.Body → K → K
+  scoped : ℕ → M.Body → K → K
+  branch : M.Body → K → K
+  block : M.Body → K → K
+  loop : M.Body → K → K
+
+pub data State : Type 0 where
+  running : Locals → M.Body → K → State
+  finished : Value → State
+
+abbrev returning : Value → K → Option State
+returning result (outer t) = only_if (fits t result) (finished result)
+returning result (caller t i ls rest k) = bind (assign ls i result) λ updated.
+    only_if (fits t result) (running updated rest k)
+returning result (scoped _ _ k) = returning result k
+returning result (branch _ k) = returning result k
+returning result (block _ k) = returning result k
+returning result (loop _ k) = returning result k
+
+abbrev jump : ℕ → Locals → K → Option State
+jump depth ls (scoped i _ k) = jump depth (release ls i) k
+jump depth ls (branch _ k) = jump depth ls k
+jump zero ls (block rest k) = some (running ls rest k)
+jump (suc depth) ls (block _ k) = jump depth ls k
+jump zero ls (loop inner k) = some (running ls inner (loop inner k))
+jump (suc depth) ls (loop _ k) = jump depth ls k
+jump _ _ _ = none
+
+abbrev resume : Locals → K → Option State
+resume ls (scoped i rest k) = some (running (release ls i) rest k)
+resume ls (branch rest k) = some (running ls rest k)
+resume ls (block rest k) = some (running ls rest k)
+resume ls (loop inner k) = some (running ls inner (loop inner k))
+resume _ _ = none
+
+abbrev enter : M.Function → List Value → K → Option State
+enter f args k = bind (start f.parameters args (empty f.variables)) λ locals.
+    only_if (scalar f.result) (running locals f.body k)
+
+abbrev step : List Definition → Locals → M.Body → K → Option State
+step _ ls M.skip k = resume ls k
+step _ ls (M.seq (M.assign i e) rest) k = do
+  updated ← bind (eval ls e) (assign ls i)
+  some (running updated rest k)
+step _ ls (M.seq (M.with_storage i t inner) rest) k = bind (allocate ls i t) λ inner_ls.
+    some (running inner_ls inner (scoped i rest k))
+step _ ls (M.seq (M.store (M.deref (M.copy i) t) x) rest) k = do
+  updated ← bind (read ls x) (store ls i t)
+  some (running updated rest k)
+step _ ls (M.seq (M.return x) _) k = bind (read ls x) λ value. returning value k
+step _ ls (M.seq (M.exit depth) _) k = jump depth ls k
+step _ ls (M.seq (M.block inner) rest) k = some (running ls inner (block rest k))
+step _ ls (M.seq (M.loop inner) _) k = some (running ls inner (loop inner k))
+step _ ls (M.seq (M.cond test a b) rest) k = bind (read ls test) (elim [
+  | Value.bool flag ↦ some (running ls (cond flag a b) (branch rest k))
+  | _ ↦ none
+])
+step defs ls (M.seq (M.call i (M.function id []) args) rest) k = do
+  f ← function id defs
+  values ← traverse (read ls) args
+  enter f values (caller f.result i ls rest k)
+step _ _ _ _ = none
+
+abbrev drive : ℕ → List Definition → State → Option ℕ
+drive _ _ (finished value) = as_bits value
+drive zero _ _ = none
+drive (suc fuel) defs (running ls body k) =
+    bind (step defs ls body k) (drive fuel defs)
+
+abbrev decode : List M.Ty → List ℕ → Option (List Value)
+decode [] [] = some []
+decode (t ∷ ts) (x ∷ xs) = do
+  value ← lit t x
+  rest ← decode ts xs
+  some (value ∷ rest)
+decode _ _ = none
+
+-- Evaluate a scalar function directly, using its own parameter types.
+abbrev pub invoke : ℕ → ℕ → List Definition → List ℕ → Option ℕ
+invoke fuel id defs args = do
+  f ← function id defs
+  values ← decode f.parameters args
+  initial ← enter f values (outer f.result)
+  drive fuel defs initial
+
+-- Closed program. A legal main takes no arguments and returns u8.
+abbrev pub run : ℕ → ℕ → List Definition → Option ℕ
+run fuel id defs = bind (function id defs) λ f. elim f.result [
+  | M.int M.u8 ↦ invoke fuel id defs []
+  | _ ↦ none
+]

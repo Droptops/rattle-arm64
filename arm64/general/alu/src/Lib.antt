@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Branch
+pub mod Execute
+pub mod Arithmetic
+pub mod Logical
+pub mod Product
+pub mod Shift
+from ArmTranslation.Binding use fits
+use ArmTranslation.Layout as A
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+use RattleLanguage.Syntax as M
+from native.Bool use ltb-eq-true_iff
+from std.Bool use and-eq-true_iff, false≢true, true
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Exact domain of this proof. The branch is the first word for DIV/REM
+-- and the second word for the other checked operations.
+abbrev pub Supported : A.Link → ℕ → M.BinaryOp → Type 0
+Supported l pc (M.add M.strict) = Branch.Near (pc + 1) l.trap
+Supported l pc (M.sub M.strict) = Branch.Near (pc + 1) l.trap
+Supported l pc (M.mul M.strict) = Branch.Near (pc + 1) l.trap
+Supported l pc (M.div M.strict) = Branch.Near pc l.trap
+Supported l pc (M.rem M.strict) = Branch.Near pc l.trap
+Supported l pc (M.shl M.strict) = Branch.Near (pc + 1) l.trap
+Supported l pc (M.shr M.strict) = Branch.Near (pc + 1) l.trap
+Supported _ _ M.bit_and = Unit
+Supported _ _ M.bit_or = Unit
+Supported _ _ M.bit_xor = Unit
+Supported _ _ M.eq = Unit
+Supported _ _ M.ne = Unit
+Supported _ _ M.lt = Unit
+Supported _ _ M.le = Unit
+Supported _ _ M.gt = Unit
+Supported _ _ M.ge = Unit
+Supported _ _ _ = ⊥
+
+mod _ (link : A.Link) (pc ret : ℕ) (exits : List ℕ) (x y : ℕ) (hx : x < Execute.limit)
+    (hy : y < Execute.limit) where
+  pub correct : (op : M.BinaryOp) → Supported link pc op → Execute.Correct link op pc ret exits x y
+  correct (M.add M.strict) h = Arithmetic.add link pc ret exits x y hx hy h
+  correct (M.sub M.strict) h = Arithmetic.sub link pc ret exits x y hx hy h
+  correct (M.mul M.strict) h = Product.mul link pc ret exits x y hx hy h
+  correct (M.div M.strict) h = Product.div link pc ret exits x y hx hy h
+  correct (M.rem M.strict) h = Product.rem link pc ret exits x y hx hy h
+  correct (M.shl M.strict) h = Shift.left link pc ret exits x y hx hy h
+  correct (M.shr M.strict) h = Shift.right link pc ret exits x y hx hy h
+  correct M.bit_and _ = Logical.and_op link pc ret exits x y hx hy
+  correct M.bit_or _ = Logical.or_op link pc ret exits x y hx hy
+  correct M.bit_xor _ = Logical.xor_op link pc ret exits x y hx hy
+  correct M.eq _ = Logical.eq link pc ret exits x y hx hy
+  correct M.ne _ = Logical.ne link pc ret exits x y hx hy
+  correct M.lt _ = Logical.lt link pc ret exits x y hx hy
+  correct M.le _ = Logical.le link pc ret exits x y hx hy
+  correct M.gt _ = Logical.gt link pc ret exits x y hx hy
+  correct M.ge _ = Logical.ge link pc ret exits x y hx hy
+  correct _ bad = absurd bad
+
+  -- The actual validator already excludes words outside the u32 domain.
+  pub supported :
+      (op : M.BinaryOp) → fits (Execute.words link op pc ret exits) ≡ true → Supported link pc op
+  supported (M.add M.strict) h =
+      Branch.legal 0x54000002 (pc + 1) link.trap
+        ((ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 h).0)
+  supported (M.sub M.strict) h =
+      Branch.legal 0x54000003 (pc + 1) link.trap
+        ((ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 h).0)
+  supported (M.mul M.strict) h =
+      Branch.legal 0xb500000b (pc + 1) link.trap
+        ((ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 h).0)
+  supported (M.div M.strict) h =
+      Branch.legal 0xb400000a pc link.trap ((ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 h).0)
+  supported (M.rem M.strict) h =
+      Branch.legal 0xb400000a pc link.trap ((ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 h).0)
+  supported (M.shl M.strict) h =
+      Branch.legal 0x54000002 (pc + 1) link.trap
+        ((ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 h).0)
+  supported (M.shr M.strict) h =
+      Branch.legal 0x54000002 (pc + 1) link.trap
+        ((ltb-eq-true_iff _ _).0 ((and-eq-true_iff _ _).0 h).0)
+  supported M.bit_and _ = tt
+  supported M.bit_or _ = tt
+  supported M.bit_xor _ = tt
+  supported M.eq _ = tt
+  supported M.ne _ = tt
+  supported M.lt _ = tt
+  supported M.le _ = tt
+  supported M.gt _ = tt
+  supported M.ge _ = tt
+  supported _ bad = absurd (false≢true bad)
+
+  pub checked : (op : M.BinaryOp)
+      → fits (Execute.words link op pc ret exits) ≡ true
+      → Execute.Correct link op pc ret exits x y
+  checked op h = correct op (supported op h)

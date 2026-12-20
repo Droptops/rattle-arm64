@@ -1,0 +1,199 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Relation between each scheduler transition and decoded block events.
+-- Register frames canonicalize dead registers. An exit_group trap first
+-- becomes pending (finish), then the kernel terminates the group (stopped).
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌<◌, ◌≤◌
+use RattleManyFair.Observation as O
+use ManyBlocks as A
+use ManyArm.Machine as M
+use ManyArm.Invariant as I
+from ManyArm.Machine use
+    Action, PC, Pool, State, add, at, compare, entry, finish, fork, idle,
+    interrupt, issue, kill, load, parent, parked, poll, publish, retire, stopped, wake
+from native.List use get_or
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use cond, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List
+from std.Path use ap, ◌∙◌, refl, ◌≡◌
+
+abbrev Map : List ℕ → O.Outcome → Type 0
+Map w O.refused =
+    (e a b : ℕ) → A.Failure e →
+      (A.step w (A.reply (A.mapping a b) (A.error e)) 0
+        ≡ A.local (A.cpu 30 (A.error e) 4096 3 34 0xffffffffffffffff 0 a b 222))
+      × (A.run w (A.cpu 30 (A.error e) 4096 3 34 0xffffffffffffffff 0 a b 222) 4 0
+        ≡ A.trap (A.cpu 36 1 4096 3 34 0xffffffffffffffff 0 a b 94))
+Map w _ =
+    (p a b : ℕ) → p < A.sign →
+      (A.step w (A.reply (A.mapping a b) p) 0 ≡ A.local (A.mapped p a b))
+      × (A.run w (A.mapped p a b) 2 0
+        ≡ A.local (A.fork p (get_or w 46 0) p 4096 3 34 0xffffffffffffffff 222))
+
+abbrev Cloning : List ℕ → ℕ → Type 0
+Cloning w k = (p a b c d e x : ℕ)
+    → A.run w (A.fork p k a b c d e x) 8 0 ≡ A.trap (A.cloning p k)
+
+abbrev Grant : List ℕ → ℕ → ℕ → Type 0
+Grant w k rest = (p t : ℕ) → A.positive t →
+    (A.run w (A.reply (A.cloning p k) 0) 3 0 ≡ A.local (A.frame 37 p k 0 0))
+    × (A.step w (A.reply (A.cloning p k) t) 0 ≡ A.local (A.from_clone p k t))
+    × (A.run w (A.from_clone p k t) 2 0 ≡ A.local (A.frame 22 p k t 0))
+    × (A.step w (A.frame 22 p k t 0) 0 ≡ A.local (A.frame 23 p rest t 0))
+
+abbrev Refusal : List ℕ → ℕ → Type 0
+Refusal w k = (p e : ℕ) → A.Failure e →
+    (A.step w (A.reply (A.cloning p k) (A.error e)) 0
+        ≡ A.local (A.cpu 32 (A.error e) 0 0 0 0 0 p k 220))
+    × (A.run w (A.cpu 32 (A.error e) 0 0 0 0 0 p k 220) 4 0
+        ≡ A.trap (A.cpu 36 2 0 0 0 0 0 p k 94))
+
+abbrev Read : List ℕ → ℕ → Type 0
+Read w v = (p x y : ℕ) →
+    (A.step w (A.frame 24 p 0 x y) v ≡ A.acquire p v (A.frame 25 p 0 v y))
+    × (A.step w (A.frame 25 p 0 v y) 0 ≡
+        cond (M.nonzero v) (A.local (A.frame 34 p 0 v y)) (A.local (A.frame 26 p 0 v y)))
+    × (A.run w (A.frame 34 p 0 v y) 3 0 ≡ A.trap (A.cpu 36 42 y 0 0 0 0 p 0 94))
+
+abbrev Wait : List ℕ → Type 0
+Wait w = (p y x : ℕ) →
+    (A.run w (A.frame 26 p 0 0 y) 3 0 ≡ A.trap (A.waiting p))
+    × (A.step w (A.reply (A.waiting p) x) 0 ≡ A.local (A.frame 24 p 0 x 128))
+
+abbrev Quiet : PC → Pool → Action → Type 0
+Quiet _ q (issue add) = q.made ≤ q.word
+Quiet _ q (issue wake) = q.word ≤ q.wakes
+Quiet _ q (issue retire) = q.wakes ≤ q.retired
+Quiet _ q (issue publish) = q.word ≤ q.seen
+Quiet pc _ (issue parent) = pc ≡ poll parked
+Quiet _ _ interrupt = ⊥
+Quiet _ _ _ = Unit
+
+pub data Transition (w : List ℕ) (n : ℕ) (o : O.Outcome) (pc : PC) (j : ℕ) (q : Pool)
+    : Action → State → Type 0 where
+  quiescent : (a : Action) → (M.live pc ≡ false) ⊎ Quiet pc q a → Transition w n o pc j q a (at pc j q)
+  begin : pc ≡ entry → ((a b c d e f g h i : ℕ)
+      → A.run w (A.cpu 0 a b c d e f g h i) 8 0 ≡ A.trap (A.mapping g h))
+      → Map w o
+      → Transition w n o pc j q (issue parent) (at (M.after_map o) 0 M.empty)
+  denied : pc ≡ fork → M.grants n o ≤ q.made
+      → Cloning w (n - q.made) → Refusal w (n - q.made)
+      → Transition w n o pc j q (issue parent) (at (finish 2) (suc j) q)
+  again : pc ≡ fork → q.made < M.grants n o → suc q.made < n
+      → Cloning w (n - q.made) → Grant w (n - q.made) (n - suc q.made)
+      → ((p t : ℕ) → A.step w (A.frame 23 p (n - suc q.made) t 0) 0
+          ≡ A.local (A.fork p (n - suc q.made) t 0 0 0 0 98))
+      → Transition w n o pc j q (issue parent) (at fork (suc j) (M.grow q))
+  last : pc ≡ fork → q.made < M.grants n o → suc q.made ≡ n
+      → Cloning w (n - q.made) → Grant w (n - q.made) (n - suc q.made)
+      → ((p t : ℕ) → A.step w (A.frame 23 p (n - suc q.made) t 0) 0
+          ≡ A.local (A.frame 24 p 0 t 0))
+      → Transition w n o pc j q (issue parent) (at (poll load) (suc j) (M.grow q))
+  acquire : pc ≡ poll load → Read w q.seen
+      → Transition w n o pc j q (issue parent)
+          (at (cond (M.nonzero q.seen) (finish 42) (poll compare)) j q)
+  futex : pc ≡ poll compare → Wait w
+      → Transition w n o pc j q (issue parent)
+          (at (cond (M.nonzero q.word) (poll load) (poll parked)) j q)
+  terminate : (rc : ℕ) → pc ≡ finish rc
+      → Transition w n o pc j q (issue parent) (at (stopped rc) j q)
+  fetch : q.word < q.made
+      → ((p k : ℕ) → A.run w (A.frame 37 p k 0 0) 2 q.word
+        ≡ A.add p q.word (M.inc q).word (A.frame 39 p k q.word 1))
+      → Transition w n o pc j q (issue add) (at pc j (M.inc q))
+  signal : q.wakes < q.word
+      → ((p k old : ℕ) → A.run w (A.frame 39 p k old 1) 4 0 ≡ A.trap (A.waking p k))
+      → Transition w n o pc j q (issue wake) (at (M.unblock pc) j (M.signal q))
+  leave : q.retired < q.wakes
+      → ((p k x : ℕ) → A.run w (A.reply (A.waking p k) x) 3 0 ≡ A.trap (A.retire p k))
+      → Transition w n o pc j q (issue retire) (at pc j (M.leave q))
+  propagate : q.seen < q.word
+      → Transition w n o pc j q (issue publish) (at pc j (M.propagate q))
+  resume : Transition w n o pc j q interrupt (at (M.unblock pc) j q)
+
+abbrev pub Backed : List ℕ → ℕ → O.Outcome → State → Action → State → Type 0
+Backed w n o s = Transition w n o s.pc s.calls s.pool
+
+mod _ (n : ℕ) (c : A.Checked n) where
+  abbrev w : List ℕ
+  w = A.code n
+
+  mapping : (r : O.Outcome) → Map w r
+  mapping O.refused = λ e a b bad. (c.refused e a b bad, c.exit_one (A.error e) a b)
+  mapping (O.denied _) = λ p a b ok. (c.grant p a b ok, c.count p a b)
+  mapping O.success = λ p a b ok. (c.grant p a b ok, c.count p a b)
+
+  reading : (v : ℕ) → v ≤ n → Read w v
+  reading zero le p x y = (c.load p x y 0 le, c.test p y 0 le, c.won p 0 y)
+  reading (suc m) le p x y = (c.load p x y (suc m) le, c.test p y (suc m) le
+      ∙ ap (λ b. cond b (A.local (A.frame 34 p 0 (suc m) y)) (A.local (A.frame 26 p 0 (suc m) y)))
+        ((ltb-eq-true_iff 0 (suc m)).1 omega), c.won p (suc m) y)
+
+  mod _ (o : O.Outcome) (j : ℕ) (q : Pool) where
+    granted : q.made < n → Grant w (n - q.made) (n - suc q.made)
+    granted lt p t tid = (c.split_child p (n - q.made), c.created p (n - q.made) t tid,
+        c.split_parent p (n - q.made) t tid, c.remaining p t q.made lt)
+
+    creating : q.made < n → Transition w n o fork j q (issue parent) (M.control n o fork j q)
+    creating lt =
+      I.split q.made (M.grants n o)
+        (λ b. Transition w n o fork j q (issue parent)
+          (cond b (at (cond (ltb (suc q.made) n) fork (poll load)) (suc j) (M.grow q))
+                  (at (finish 2) (suc j) q)))
+        (λ yes. I.split (suc q.made) n
+          (λ b. Transition w n o fork j q (issue parent)
+            (at (cond b fork (poll load)) (suc j) (M.grow q)))
+          (λ more. again refl yes more (λ p. c.clone p (n - q.made)) (granted lt)
+            (λ p t. c.again p t q.made more))
+          (λ done. last refl yes (omega only (lt, done)) (λ p. c.clone p (n - q.made)) (granted lt)
+            (λ p t. c.last p t q.made (omega only (lt, done)))))
+        (λ no. denied refl no (λ p. c.clone p (n - q.made)) (λ p e bad.
+            (c.denied p (n - q.made) e bad, c.exit_two p (n - q.made) (A.error e))))
+
+    reader : (pc : PC) → I.position n o pc j q.made → q.seen ≤ n
+        → Transition w n o pc j q (issue parent) (M.control n o pc j q)
+    reader entry _ _ = begin refl c.entry (mapping o)
+    reader fork start _ = creating start.1
+    reader (poll load) _ le = acquire refl (reading q.seen le)
+    reader (poll compare) _ _ = futex refl (λ p y x. (c.wait p y, c.retry p x))
+    reader (poll parked) _ _ = quiescent (issue parent) (inr refl)
+    reader (finish rc) _ _ = terminate rc refl
+    reader (stopped _) _ _ = quiescent (issue parent) (inl refl)
+
+    mod _ (pc : PC) (pos : I.position n o pc j q.made) (seen : q.seen ≤ n)
+        (room : q.word < q.made → q.word < n) where
+      abbrev Matches : Action → State → Type 0
+      Matches = Transition w n o pc j q
+
+      active : (a : Action) → Matches a (M.active_step n o pc j q a)
+      active (issue parent) = reader pc pos seen
+      active (issue add) = I.split q.word q.made
+          (λ b. Matches (issue add) (at pc j (cond b (M.inc q) q)))
+          (λ lt. fetch lt (λ p k. c.increment p k q.word (room lt)))
+          (λ no. quiescent (issue add) (inr no))
+      active (issue wake) = I.split q.wakes q.word
+          (λ b. Matches (issue wake) (cond b (at (M.unblock pc) j (M.signal q)) (at pc j q)))
+          (λ lt. signal lt c.wake) (λ no. quiescent (issue wake) (inr no))
+      active (issue retire) = I.split q.retired q.wakes
+          (λ b. Matches (issue retire) (at pc j (cond b (M.leave q) q)))
+          (λ lt. leave lt c.leave) (λ no. quiescent (issue retire) (inr no))
+      active (issue publish) = I.split q.seen q.word
+          (λ b. Matches (issue publish) (at pc j (cond b (M.propagate q) q)))
+          (λ lt. propagate lt) (λ no. quiescent (issue publish) (inr no))
+      active interrupt = resume
+      active idle = quiescent idle (inr tt)
+      active kill = quiescent kill (inr tt)
+
+    dispatch : (pc : PC) → I.position n o pc j q.made → q.seen ≤ n
+        → (q.word < q.made → q.word < n) → (a : Action)
+        → Transition w n o pc j q a (M.move n o pc j q a)
+    dispatch entry = active entry
+    dispatch fork = active fork
+    dispatch (poll x) = active (poll x)
+    dispatch (finish x) = active (finish x)
+    dispatch (stopped _) = λ _ _ _ a. quiescent a (inl refl)
+
+  pub every : (o : O.Outcome) (s : State) → I.Good n o s → s.pool.made ≤ n
+      → (a : Action) → Backed w n o s a (M.step n o s a)
+  every o s g le = dispatch o s.calls s.pool s.pc g.where_at
+      (omega only (g.workers.reads, g.workers.writes, le)) (λ lt. omega only (lt, le))

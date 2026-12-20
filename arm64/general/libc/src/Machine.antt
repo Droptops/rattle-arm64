@@ -1,0 +1,258 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Small-step semantics for the AArch64 forms encountered in the glibc
+-- paths below. PC and data addresses are byte addresses. The modeled
+-- image is relocated to zero. Memory uses non-overlapping scalar slots.
+from Prim.Native.Nat use ℕ, zero, suc, bit_and, bit_or, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from GlibcJoin.Image use fetch
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, ◌∷◌
+
+abbrev pub U : ℕ
+U = 0x100000000
+
+abbrev pub D : ℕ
+D = 0x10000000000000000
+
+pub data Atomic : Type 0 where
+  acquire : (address value : ℕ) → Atomic
+  casa : (bytes address expected desired previous : ℕ) → Atomic
+  barrier : Atomic
+  swap_acquire : (address value previous : ℕ) → Atomic
+  add : (address value previous : ℕ) → Atomic
+  swap_release : (address value previous : ℕ) → Atomic
+  ldset : (address mask previous : ℕ) → Atomic
+
+pub data Stop : Type 0 where
+  live syscall boundary invalid : Stop
+
+pub record CPU : Type 0 where
+  pub pc : ℕ
+  pub reg : ℕ → ℕ
+  pub ram : ℕ → ℕ
+  pub tp : ℕ
+  pub vec : ℕ
+  pub equal : Bool
+  pub less : Bool
+  pub high : Bool
+  pub status : Stop
+  pub atomic : List Atomic
+
+abbrev pub set : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+set f k v i = cond (eqb k i) v (f i)
+
+abbrev pub jump : CPU → ℕ → CPU
+jump c i = record c { pc = i }
+
+abbrev pub put : CPU → ℕ → ℕ → CPU
+put c k v = record c { reg = set c.reg k v }
+
+abbrev pub store : CPU → ℕ → ℕ → CPU
+store c a v = record c { ram = set c.ram a v }
+
+abbrev pub resume : CPU → ℕ → ℕ → CPU
+resume c pc result = record (put c 0 result) { pc = pc; status = live }
+
+abbrev x : CPU → ℕ → ℕ
+x c r = cond (eqb r 31) 0 (c.reg r)
+
+abbrev signed : ℕ → ℕ → ℕ
+signed width v = (v + width / 2) % width
+
+abbrev cmp : CPU → ℕ → ℕ → ℕ → CPU
+cmp c width a b = record c {
+    equal = eqb a b;
+    less = ltb (signed width a) (signed width b);
+    high = ltb b a;
+}
+
+-- Fields of the instruction word.
+abbrev d : ℕ → ℕ
+d w = w % 32
+abbrev n : ℕ → ℕ
+n w = w / 32 % 32
+abbrev m : ℕ → ℕ
+m w = w / 65536 % 32
+abbrev imm12 : ℕ → ℕ
+imm12 w = w / 1024 % 4096
+abbrev imm16 : ℕ → ℕ
+imm16 w = w / 32 % 65536
+abbrev bit : ℕ → ℕ → Bool
+bit w k = eqb (w / (2 ^ k) % 2) 1
+abbrev offset : ℕ → ℕ → ℕ → ℕ → ℕ
+offset base scale width imm = cond (ltb imm (width / 2))
+    (base + scale * imm) (base - scale * (width - imm))
+
+abbrev bad : CPU → CPU
+bad c = record c { status = invalid }
+
+abbrev pair : CPU → ℕ → CPU
+pair c w =
+    let base = c.reg (n w) in
+    let addr = offset base 8 128 (w / 32768 % 128) in
+    let mode = w / 0x800000 % 4 in
+    let a = cond (eqb mode 1) base addr in
+    let r = w / 1024 % 32 in
+    let after = cond (bit w 22)
+          (put (put c (d w) (c.ram a)) r (c.ram (a + 8)))
+          (store (store c a (x c (d w))) (a + 8) (x c r)) in
+    cond (eqb mode 2) after (put after (n w) addr)
+
+abbrev scalar : CPU → ℕ → ℕ → CPU
+scalar c w scale =
+    let a = c.reg (n w) + scale * imm12 w in
+    let narrow : ℕ → ℕ = λ v. cond (eqb scale 8) v (v % (2 ^ (scale * 8))) in
+    cond (bit w 22) (put c (d w) (narrow (c.ram a))) (store c a (narrow (x c (d w))))
+
+abbrev lse : CPU → ℕ → ℕ → CPU
+lse c w width =
+    let a = c.reg (n w) in
+    let old = c.ram a % width in
+    let test = x c (m w) % width in
+    let value = x c (d w) % width in
+    let written = cond (eqb old test) (store c a value) c in
+    record (put written (m w) old) {
+      atomic = casa (cond (eqb width D) 8 4) a test value old ∷ c.atomic;
+    }
+
+abbrev memory : CPU → ℕ → CPU
+memory c w =
+    let top = w / 0x1000000 in
+    let r = c.reg (n w) in
+    cond (eqb top 0xa9 || eqb top 0xa8) (pair c w)
+    (cond (eqb top 0xf9) (scalar c w 8)
+    (cond (eqb top 0xb9) (scalar c w 4)
+    (cond (eqb top 0x39) (scalar c w 1)
+    (cond (eqb w 0x88dffea1)
+       (let v = c.ram r % U in record (put c (d w) v) { atomic = acquire r v ∷ c.atomic })
+    (cond (eqb w 0xc8e07c41) (lse c w D)
+    (cond (eqb w 0x88e07c41) (lse c w U)
+    (cond (eqb w 0xb8203020)
+       (let old = c.ram r % U in
+        let mask = c.reg (m w) % U in
+        record (put (store c r (bit_or old mask)) (d w) old) {
+          atomic = ldset r mask old ∷ c.atomic;
+        })
+    (cond (eqb w 0xb8756ad8) (put c (d w) (c.ram ((r + c.reg (m w)) % D) % U))
+    (cond (eqb w 0x4f000400) (record c { vec = 0 })
+    (cond (eqb w 0xad0000c0)
+       (store (store (store (store c r c.vec) (r + 8) c.vec) (r + 16) c.vec) (r + 24) c.vec)
+    (cond (eqb w 0x3d8008c0)
+       (store (store c (r + 32) c.vec) (r + 40) c.vec)
+       (bad c))))))))))))
+
+abbrev alu : CPU → ℕ → CPU
+alu c w =
+    let r = x c (n w) % U in
+    let s = x c (m w) % U in
+    let write = put c (d w) in
+    cond (eqb w 0x3140041f) (cmp c U r (U - 4096))
+    (cond (eqb (w / 0x1000000) 0x6d)
+      (let a = c.reg (n w) + (w / 32768 % 128) * 8 in
+       store (store c a 0) (a + 8) 0)
+    (cond (eqb w 0xca0303c4 || eqb w 0xca030085)
+       (write (bit_xor (x c (n w)) (x c (m w))))
+    (cond (eqb w 0xf81f83a3) (store c (c.reg 29 - 8) (c.reg 3))
+    (cond (eqb w 0xb8200020)
+      (let a = c.reg (n w) in
+       let old = c.ram a % U in
+       record (put (store c a ((s + old) % U)) (d w) old) { atomic = add a s old ∷ c.atomic })
+    (cond (eqb w 0xb8a08020)
+      (let a = c.reg (n w) in
+       let old = c.ram a % U in
+       record (put (store c a s) (d w) old) { atomic = swap_acquire a s old ∷ c.atomic })
+    (cond (eqb w 0xf8756a93 || eqb w 0xf8616801) (write (c.ram ((c.reg (n w) + x c (m w)) % D)))
+    (cond (eqb w 0xf8206822 || eqb w 0xf8256801 || eqb w 0xf8236804 || eqb w 0xf8266802) (store c ((c.reg (n w) + x c (m w)) % D) (x c (d w)))
+    (cond (eqb w 0x8a000021) (write (bit_and (x c (n w)) (x c (m w))))
+    (cond (eqb w 0x92c00024) (write 0xfffffffeffffffff)
+    (cond (eqb w 0xf140803f) (cmp c D (c.reg (n w)) (imm12 w * 4096))
+    (cond (eqb w 0xb13ffc1f)
+      (let v = x c (n w) in
+       record c { high = not (ltb v (D - imm12 w)) })
+    (cond (eqb (w / 0x1000000) 0xcb) (write ((x c (n w) + D - x c (m w)) % D))
+    (cond (eqb w 0xb8608020)
+      (let a = c.reg (n w) in
+       let old = c.ram a % U in
+       record (put (store c a s) (d w) old) { atomic = swap_release a s old ∷ c.atomic })
+    (cond (eqb w 0xd5033bbf) (record c { atomic = barrier ∷ c.atomic })
+    (cond (eqb w 0xb2400001) (write (bit_or (x c (n w)) 1))
+    (cond (eqb (w / 0x1000000) 0x8b) (write ((x c (n w) + x c (m w)) % D))
+    (cond (eqb w 0x12001c99) (write (r % 256))
+    (cond (eqb w 0x53185c53) (write ((r * 256) % U))
+    (cond (eqb w 0x52180273) (write (bit_xor r 256))
+    (cond (eqb w 0x2a020273) (write (bit_or r s))
+    (cond (eqb w 0x4a040273) (write (bit_xor r s))
+    (cond (eqb w 0x93407e73 || eqb w 0x93407c00) (write (cond (ltb r (U / 2)) r (D - U + r)))
+    (cond (eqb w 0x321f0261 || eqb w 0x321f0273) (write (bit_or r 2))
+    (cond (eqb w 0x0a010273) (write (bit_and r s))
+    (cond (eqb w 0x121e7a75) (write (bit_and r 0xfffffffd))
+    (cond (eqb w 0x121e0673) (write (bit_and r 12))
+    (cond (eqb w 0xb2407fe5) (write 0xffffffff)
+    (cond (eqb w 0x9ad32421) (write (x c (n w) / (2 ^ (s % 64))))
+    (cond (eqb w 0x4b0003e0) (write ((U - s) % U))
+    (cond (eqb w 0x7a591004) (cond c.equal c (cmp c U r s))
+    (cond (eqb w 0x31005a7f || eqb w 0x3100041f || eqb w 0x3100081f) (cmp c U r (U - imm12 w))
+    (cond (eqb w 0xeb010042 || eqb w 0xeb020063)
+          (let a = x c (n w) in let b = x c (m w) in
+           put (cmp c D a b) (d w) ((a + D - b) % D))
+    (cond (eqb w 0xf100001f) (cmp c D (c.reg 0) 0)
+    (cond (eqb w 0x6b13001f) (cmp c U r s)
+       (memory c w)))))))))))))))))))))))))))))))))))
+
+abbrev test : CPU → ℕ → Bool
+test c cc = cond (eqb cc 2) c.high (cond (eqb cc 9) (not c.high) (cond (eqb cc 0) c.equal (cond (eqb cc 1) (not c.equal)
+    (cond (eqb cc 8) c.high (cond (eqb cc 11) c.less (not (c.less || c.equal)))))))
+
+abbrev pub execute : CPU → ℕ → ℕ → CPU
+execute c pc w =
+    let top = w / 0x1000000 in
+    let field = w / 0x200000 in
+    let target = offset pc 4 0x80000 (w / 32 % 0x80000) in
+    let br = offset pc 4 0x4000000 (w % 0x4000000) in
+    let t = d w in
+    let r = c.reg (n w) in
+    let src = x c (m w) in
+    let write = put c t in
+    let imm = imm12 w * (cond (bit w 22) 4096 1) in
+    cond (eqb top 0x91) (write ((r + imm) % D))
+    (cond (eqb top 0xd1) (write ((r + D - imm) % D))
+    (cond (eqb top 0x11) (write ((r + imm) % U))
+    (cond (eqb (bit_and w 0xffe0ffe0) 0xaa0003e0) (write src)
+    (cond (eqb (bit_and w 0xffe0ffe0) 0x2a0003e0) (write (src % U))
+    (cond (eqb field 0x694 || eqb field 0x294) (write (imm16 w))
+    (cond (eqb field 0x94) (write (U - 1 - imm16 w))
+    (cond (eqb field 0x494) (write (D - 1 - imm16 w))
+    (cond (eqb field 0x795)
+      (write (c.reg t / U * U + imm16 w * 65536 + c.reg t % 65536))
+    (cond (eqb top 0x71 && eqb t 31) (cmp c U (r % U) imm)
+    (cond (eqb top 0xeb && eqb t 31) (cmp c D r src)
+    (cond (eqb top 0x54) (cond (test c (w % 16)) (jump c target) c)
+    (cond (eqb (w / 0x4000000) 5) (jump c br)
+    (cond (eqb (w / 0x4000000) 37) (jump (put c 30 c.pc) br)
+    (cond (eqb top 0x34 || eqb top 0x35 || eqb top 0xb4 || eqb top 0xb5)
+      (let v = cond (bit w 31) (x c t) (x c t % U) in
+       cond (cond (bit w 24) (ltb 0 v) (eqb v 0)) (jump c target) c)
+    (cond (eqb top 0x36 || eqb top 0x37)
+      (let flag = bit (x c t) (w / 0x80000 % 32) in
+       cond (cond (bit w 24) flag (not flag))
+         (jump c (offset pc 4 0x4000 (w / 32 % 0x4000))) c)
+    (cond (eqb (bit_and w 0x9f000000) 0x90000000)
+      (write (offset (pc / 4096 * 4096) 4096 0x200000
+          (w / 32 % 0x80000 * 4 + w / 0x20000000 % 4)))
+    (cond (eqb (w / 32) (0xd53bd040 / 32)) (write c.tp)
+    (cond (eqb w 0xd503201f || eqb w 0xd503245f) c
+    (cond (eqb w 0xd65f03c0) (jump c (c.reg 30))
+    (cond (eqb (bit_and w 0xfffffc1f) 0xd63f0000) (jump (put c 30 c.pc) r)
+    (cond (eqb w 0xd4000001) (record c { status = syscall })
+    (cond (eqb w 0) (record (jump c pc) { status = boundary })
+       (alu c w)))))))))))))))))))))))
+
+abbrev pub step : CPU → CPU
+step c = execute (jump c (c.pc + 4)) c.pc (fetch c.pc)
+
+abbrev pub run : ℕ → CPU → CPU
+run zero c = c
+run (suc k) c = elim c.status [
+  | live ↦ run k (step c)
+  | _ ↦ c
+]

@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Any positive number of workers. After the final successful spawn,
+-- parent waits, worker 1 stores the release word and wakes the parent,
+-- then the parent runs to completion. Additional workers need no turn
+-- before the group exit.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from RattleBehavior.Budget use mapped_bytes, new_threads
+from RattleMachine.Machine use Steps, halted, returned
+use RattleMachineTests.Run as R
+from RattleMachineTests.Script use no_scripts
+from RattleManyFair.Bridge use Plain
+from RattleManyFair.Budget use count, next
+from RattleManyMir.Program use a_byte, program_at
+from RattleManyMir.Spawns use active, after, length_at
+from RattleTrees.Proofs.Tree use root-node
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl
+
+mod _ (n i : ℕ) where
+  abbrev F : Type 0
+  F = R.Finishes (program_at n) (no_scripts (program_at n)) (after (suc i) 0)
+
+  abbrev Proof : F → Type 0
+  Proof none = Unit
+  Proof (some (last, _)) = Steps (program_at n) (after (suc i) 0) (halted last.0 last.1)
+
+  abbrev selected : (found : F) → Proof found
+  selected none = tt
+  selected (some (_, steps)) = steps tt
+
+  pub complete : Steps (program_at n) (after (suc i) 0) (halted (returned (a_byte 42)) [])
+  complete = selected (
+      R.run (program_at n) (no_scripts (program_at n)) 100 [ (0, 0), (1, 0), (1, 0) ]
+        (active n (suc i) 0))
+
+mod _ (i rest : ℕ) where
+  pub plain : Plain (after i (suc rest))
+  plain = refl
+
+  pub bytes : 4096 ≤ next (after i (suc rest)) mapped_bytes
+  bytes = rw root-node omega
+
+  pub attempts : suc i + 1 ≤ count (after i (suc rest)) + next (after i (suc rest)) new_threads
+  attempts = rw root-node (omega only (length_at i))

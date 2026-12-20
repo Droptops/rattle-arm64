@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+use ManyArm.Platform as P
+use ManyArm.Machine as M
+use ManyArm.Dispatch as D
+use ManyArm.Invariant as I
+use ManyBlocks as A
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+use A64Threads.Platform as Host
+use RattleManyFair.Observation as O
+use ArmFlow.Step as T
+use ArmFlow.Schedule as S
+from Prim.Native.Nat use ℕ, suc
+from std.Path use ◌≡◌
+
+mod _ (first : P.Task) (o : O.Outcome) where
+  abbrev n : ℕ
+  n = P.count first.words
+
+  abbrev pub tick : T.Run n o → ℕ → P.Task
+  tick run time =
+      let s = run.state time in
+      record first { cpu = s; snapshot = M.observe o s }
+
+  abbrev pub execution : B.Execution P.Task
+  execution = record {
+    Defined = A.Checked n × (first.words ≡ A.code n)
+      × ((run : T.Run n o) (t : ℕ) → I.Good n o (run.state t))
+      × ((run : T.Run n o) (t : ℕ)
+          → D.Backed first.words n o (T.ready n o run t) (run.schedule.choice t) (run.state (suc t)));
+    Reachable = λ now. (run : T.Run n o) × (time : ℕ) × (now ≡ tick run time);
+    KeepsToSubset = λ _ t. P.subset t;
+    HasRights = P.rights o;
+    WaitsForReturn = (r : T.Run n o) (t : ℕ) → P.waited o (r.state t);
+    Run = T.Run n o;
+    state = tick;
+    Fair = S.Fair n o;
+    NeverKilled = S.Alive n o;
+  }
+
+abbrev pub machine : Host.Host → R.HangingCalls → P.Task → P.Policy → B.Execution P.Task
+machine _ _ first a = execution first (P.answer (P.count first.words) a first.file first.launch)
+
+abbrev pub platform : B.Platform
+platform = record P.platform { machine = machine }

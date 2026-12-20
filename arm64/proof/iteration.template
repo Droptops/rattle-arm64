@@ -1,0 +1,47 @@
+              | @THIS@ ↦ do
+                  have [ "pair" ] [ "a", "b" ] itself
+                  r ← reserving "tmp" "rt" refl
+                  loading _ _ "b" refl itself
+                  storing "tmp" refl itself
+                  assigning refl
+                  loading _ _ "tmp" refl itself
+                  assigning refl
+                  releasing "tmp" "rt" refl (mono (points_room _ _ _) itself)
+                  deciding true refl refl
+                  x18 ← reserving "x18" "u18" refl
+                  x17 ← reserving "x17" "u17" refl
+                  x13 ← reserving "x13" "u13" refl
+                  loading _ _ "a" refl itself
+                  storing "x13" refl itself
+                  loading _ _ "b" refl itself
+                  loading _ _ "x13" refl itself
+                  assigning refl
+                  releasing "x13" "u13" refl (mono (points_room _ _ _) itself)
+                  storing "x17" refl itself
+                  loading _ _ "x17" refl itself
+                  storing "x18" refl itself
+                  releasing "x17" "u17" refl (mono (points_room _ _ _) itself)
+                  x24 ← reserving "x24" "u24" refl
+                  x21 ← reserving "x21" "u21" refl
+                  loading _ _ "b" refl itself
+                  storing "x21" refl itself
+                  loading _ _ "x21" refl itself
+                  storing "a" refl (points_room _ _ _)
+                  assigning refl
+                  releasing "x21" "u21" refl (mono (points_room _ _ _) itself)
+                  storing "x24" refl itself
+                  releasing "x24" "u24" refl (mono (points_room _ _ _) itself)
+                  x29 ← reserving "x29" "u29" refl
+                  x26 ← reserving "x26" "u26" refl
+                  loading _ _ "x18" refl itself
+                  storing "x26" refl itself
+                  loading _ _ "x26" refl itself
+                  storing "b" refl (points_room _ _ _)
+                  assigning refl
+                  releasing "x26" "u26" refl (mono (points_room _ _ _) itself)
+                  storing "x29" refl itself
+                  releasing "x29" "u29" refl (mono (points_room _ _ _) itself)
+                  assigning refl
+                  releasing "x18" "u18" refl (mono (points_room _ _ _) itself)
+                  assigning refl
+                  repeating @NEXT@ [ "a", "b" ] refl itself itself omega

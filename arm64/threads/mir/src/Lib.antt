@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Refusal
+pub mod Program
+pub mod Guarantee
+pub mod Verified
+pub mod Safety
+pub from RattleThreadMir.Verified use
+    code, claim, correct, verified, safe, same, typed, linked,
+    code_at, claim_at, correct_at, verified_at, safe_at, same_at, typed_at, linked_at,
+    never_faults, never_panics, never_zero
+pub from RattleThreadMir.Program use a_byte, parent, child, functions, program_at
+from RattleDenotation.Platform use map_refused, spawn_refused
+from RattleDenotation.Program use Program as Whole
+from RattleGuarantees.Guarantee use main_call
+from RattleMachine.Machine use MayEnd, returned
+use RattleMachineTests.Run as R
+from RattleMachineTests.Script use no_scripts
+from RattleTrees.Proofs.Tree use root-node
+from std.List use [], ◌∷◌
+from std.Path use refl
+from std.Option use Option, some, none
+from RattleMachine.Machine use halted, Steps, Starts, State
+from Prim.Native.Nat use ℕ
+
+abbrev pub program : Whole
+program = program_at 42
+
+abbrev pub map_failed : R.Schedule
+map_failed = [ (0, R.heap_is_full) ]
+
+abbrev pub clone_failed : R.Schedule
+clone_failed = [ (0, 0) ]
+
+abbrev pub ran : R.Schedule
+ran = [ (0, 0), (0, 0), (1, 0), (1, 0) ]
+
+
+mod _ (k : ℕ) where
+  abbrev pub initial_at : R.ScriptState (program_at k) (no_scripts (program_at k))
+  initial_at = R.first_state (program_at k) (no_scripts (program_at k)) (main_call 2) [] []
+
+  abbrev pub start_at : State
+  start_at = R.state_of (program_at k) (no_scripts (program_at k)) initial_at
+
+  abbrev pub begins_at : Starts (program_at k) (main_call 2) start_at
+  begins_at = (R.placement (program_at k) (no_scripts (program_at k)), rw root-node)
+
+  abbrev pub Finishes : Type 0
+  Finishes = R.Finishes (program_at k) (no_scripts (program_at k)) start_at
+
+  abbrev pub StepsOfAt : Finishes → Type 0
+  StepsOfAt none = Unit
+  StepsOfAt (some (last, _)) = Steps (program_at k) start_at (halted last.0 last.1)
+
+  abbrev pub steps_of : (found : Finishes) → StepsOfAt found
+  steps_of none = tt
+  steps_of (some (_, proof)) = proof tt
+
+  abbrev pub run : R.Schedule → Finishes
+  run schedule = R.run (program_at k) (no_scripts (program_at k)) 2000 schedule initial_at
+
+  abbrev pub declined : Finishes
+  declined = Refusal.run (program_at k) (no_scripts (program_at k)) 2000 clone_failed initial_at
+
+  abbrev pub mapped_steps : StepsOfAt (run ran)
+  mapped_steps = steps_of (run ran)
+
+  abbrev pub refused_steps : StepsOfAt (run map_failed)
+  refused_steps = steps_of (run map_failed)
+
+  abbrev pub denied_steps : StepsOfAt declined
+  denied_steps = steps_of declined
+
+abbrev pub mapped : MayEnd program (main_call 2) (returned (a_byte 42)) []
+mapped = (start_at 42, begins_at 42, mapped_steps 42)
+
+abbrev pub refused : MayEnd program (main_call 2) (returned (a_byte 1)) [ map_refused 4096 ]
+refused = (start_at 42, begins_at 42, refused_steps 42)
+
+abbrev pub denied : MayEnd program (main_call 2) (returned (a_byte 2)) [ spawn_refused 0 ]
+denied = (start_at 42, begins_at 42, denied_steps 42)
+
+abbrev pub maximum : MayEnd (program_at 255) (main_call 2) (returned (a_byte 255)) []
+maximum = (start_at 255, begins_at 255, mapped_steps 255)
+
+-- The child can write and wake before the parent first waits.
+pub child_first : MayEnd program (main_call 2) (returned (a_byte 42)) []
+child_first = R.by_running program (no_scripts program) (main_call 2)
+    [ (0, 0), (1, 0), (1, 0) ] (returned (a_byte 42), []) refl
+
+-- Here the waiting parent first wakes spuriously and loads the old zero,
+-- then waits again before the child is scheduled.
+pub retry : MayEnd program (main_call 2) (returned (a_byte 42)) []
+retry = R.by_running program (no_scripts program) (main_call 2)
+    [ (0, 0), (0, 0), (0, 0), (0, 0), (1, 0), (1, 0) ] (returned (a_byte 42), []) refl

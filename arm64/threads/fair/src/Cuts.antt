@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Translate a monotone process phase into the three cut times. A phase
+-- may be skipped, e.g. when the mapping fails and there is no spawn.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from RattleArmProof.Fair use MayShow, blank, source
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use Behavior, Snapshot, exited, running
+from RattleDenotation.Program use Program
+use RattleThreadFair.Bridge as B
+from RattleThreadFair.Observation use Outcome, Shape, ShapeFor, cloned, mapping, value_for
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub canonical_for : ℕ → Outcome → ℕ → Snapshot
+canonical_for _ _ zero = blank running
+canonical_for _ result (suc zero) = mapping result running
+canonical_for _ result (suc (suc zero)) = cloned result running
+canonical_for k result (suc (suc (suc _))) = cloned result (exited (value_for k result))
+
+abbrev pub canonical : Outcome → ℕ → Snapshot
+canonical = canonical_for 42
+
+pub may_show_for : (p : Program) (entry k : ℕ) (result : Outcome)
+    → B.Witness p entry k result
+    → (n : ℕ) → MayShow (source p entry defaults) (canonical_for k result n)
+may_show_for p entry k result w zero = B.before_map p entry k result w
+may_show_for p entry k result w (suc zero) = B.after_map p entry k result w
+may_show_for p entry k result w (suc (suc zero)) = B.after_clone p entry k result w
+may_show_for p entry k result w (suc (suc (suc _))) = B.after_exit p entry k result w
+
+split : (x y : ℕ) → (x < y) ⊎ (y ≤ x)
+split x y = omega
+
+mod _ (level : ℕ → ℕ) (monotone : (i j : ℕ) → i ≤ j → level i ≤ level j) where
+  record Cut (mark : ℕ) : Type 0 where
+    time : ℕ
+    early : (t : ℕ) → t < time → level t < mark
+    late : (t : ℕ) → time ≤ t → mark ≤ level t
+
+  find : (mark n : ℕ) → mark ≤ level n → Cut mark
+  find mark zero high = record {
+    time = 0;
+    early = λ _ bad. absurd (omega only bad);
+    late = λ t h. omega only (high, monotone 0 t h);
+  }
+  find mark (suc n) high = elim (split (level n) mark) [
+    | inr earlier ↦ find mark n earlier
+    | inl low ↦ record {
+      time = suc n;
+      early = λ t h. omega only (low, monotone t n (omega only h));
+      late = λ t h. omega only (high, monotone (suc n) t h);
+    }
+  ]
+
+  ordered : {i j : ℕ} (a : Cut i) (b : Cut j) → i ≤ j → a.time ≤ b.time
+  ordered a b h = elim (split b.time a.time) [
+    | inl bad ↦ absurd (omega only (a.early b.time bad, b.late b.time omega, h))
+    | inr ok ↦ ok
+  ]
+
+mod _ (k : ℕ) (result : Outcome) where
+  exited_at :
+      (n : ℕ) → 3 ≤ n → canonical_for k result n ≡ cloned result (exited (value_for k result))
+  exited_at zero bad = absurd (omega only bad)
+  exited_at (suc zero) bad = absurd (omega only bad)
+  exited_at (suc (suc zero)) bad = absurd (omega only bad)
+  exited_at (suc (suc (suc _))) _ = refl
+
+  pub shape_for : (b : Behavior) (level : ℕ → ℕ)
+      → ((i j : ℕ) → i ≤ j → level i ≤ level j)
+      → ((n : ℕ) × 3 ≤ level n)
+      → ((t : ℕ) → b t ≡ canonical_for k result (level t))
+      → ShapeFor k b result
+  shape_for b level monotone (n, high) seen =
+      let mapped = find level monotone 1 n (omega only high) in
+      let spawned = find level monotone 2 n (omega only high) in
+      let exited = find level monotone 3 n high in
+      record {
+        mapped = mapped.time;
+        spawned = spawned.time;
+        until = exited.time;
+        ordered = ordered level monotone mapped spawned omega;
+        later = ordered level monotone spawned exited omega;
+        before = λ t early.
+            seen t ∙ ap (canonical_for k result) {y = 0} (omega only (mapped.early t early));
+        during = λ t late early.
+            seen t
+            ∙ ap (canonical_for k result) {y = 1}
+                (omega only (mapped.late t late, spawned.early t early));
+        after_spawn = λ t late early.
+            seen t
+            ∙ ap (canonical_for k result) {y = 2}
+                (omega only (spawned.late t late, exited.early t early));
+        after = λ t late. seen t ∙ exited_at (level t) (exited.late t late);
+      }
+
+pub shape : (result : Outcome) (b : Behavior) (level : ℕ → ℕ)
+    → ((i j : ℕ) → i ≤ j → level i ≤ level j)
+    → ((n : ℕ) × 3 ≤ level n)
+    → ((t : ℕ) → b t ≡ canonical result (level t))
+    → Shape b result
+shape = shape_for 42

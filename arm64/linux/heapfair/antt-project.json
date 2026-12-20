@@ -1,0 +1,21 @@
+{
+  "name": "RattleHeapFair",
+  "mounts": {
+    "RattleLanguage": "../../../rattle/logic/semantics/language",
+    "RattleMachine": "../../../rattle/logic/semantics/machine",
+    "RattleDenotation": "../../../rattle/logic/semantics/denotation",
+    "RattleMemory": "../../../rattle/logic/semantics/memory",
+    "RattleTrees": "../../../rattle/logic/semantics/trees",
+    "std": "../../../antt/lib",
+    "native": "../../../antt/lib/native",
+    "RattleMachineTests": "../../../rattle/logic/semantics/machine/tests",
+    "RattleBehavior": "../../../rattle/compiler/backend/refinement/behavior",
+    "RattleArmProof": "../../proof",
+    "RattleArmLinuxProof": "../proof"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

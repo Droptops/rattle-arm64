@@ -1,0 +1,398 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Executable small-step semantics for the scalar A64 encodings emitted by
+-- arm64/rattle-arm64. Encoding reference: Arm DDI 0602, A64 Base Instructions.
+-- This is a restricted model, not a theorem relating Arm hardware to AnTT.
+--
+-- Entry PC is word 0 of immutable, aligned, little-endian .text. Branch offsets
+-- and return addresses are relative word indices. Assume a disjoint writable
+-- 64 KiB stack below an aligned initial SP. Stack accesses must be entirely
+-- within an active frame. Only STP/LDP can access the saved register pair.
+-- X29 is unobservable except for its save and restore. Unknown inputs cannot
+-- be read. The only modeled system call is Linux exit via SVC #0, X8 = 93.
+-- All faults, unsupported instructions and timeouts give none.
+
+from Prim.Native.Nat use
+    bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop-drop, get_or, set
+from native.Nat use add-zero, add-suc, add_comm
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- State X0..X12 includes every scalar register the backend touches. The
+-- architecture clears bits 63:32 on every W write. Register 31 is ZR in
+-- the supported scalar operations; SP is handled separately.
+abbrev low : ℕ → ℕ
+low x = x % 0x100000000
+
+abbrev span : ℕ
+span = 0x10000000000000000
+
+pub record Frame : Type 0 where
+  pub size : ℕ
+  pub bytes : ℕ
+  pub known : ℕ
+
+pub data Stack : Type 0 where
+  base : Stack
+  saved : ℕ → Stack → Stack
+  locals : Frame → Stack → Stack
+
+pub record CPU : Type 0 where
+  pub pc : ℕ
+  pub regs : List (Option ℕ)
+  pub link : Option ℕ
+  pub flags : Option (ℕ × ℕ)
+  pub stack : Stack
+  pub depth : ℕ
+
+pub data Step : Type 0 where
+  fault : Step
+  advance : CPU → Step
+  jump : CPU → Step
+  finish : ℕ → Step
+
+abbrev pub initial : CPU
+initial = record {
+  pc = 0;
+  regs = [ none, none, none, none, none, none, none, none, none, none, none, none, none ];
+  link = none;
+  flags = none;
+  stack = base;
+  depth = 0;
+}
+
+abbrev read : CPU → ℕ → (ℕ → Step) → Step
+read s r f = elim (eqb r 31) [
+  | true ↦ f 0
+  | false ↦ elim (get_or s.regs r none) [ none ↦ fault | some x ↦ f x ]
+]
+
+abbrev put : CPU → ℕ → ℕ → Step
+put s d x = elim (ltb d 13) [
+  | false ↦ fault
+  | true ↦ advance (record s { regs = set s.regs d (some (x % span)) })
+]
+
+abbrev cmp : CPU → ℕ → ℕ → Step
+cmp s a b = advance (record s { flags = some (low a, low b) })
+
+abbrev cset : CPU → (ℕ → ℕ → Bool) → Step
+cset s test = elim s.flags [
+  | none ↦ fault
+  | some (a, b) ↦ put s 9 (cond (test a b) 1 0)
+]
+
+-- Each frame is packed little-endian. The parallel mask has one bit per
+-- initialized byte. This also handles overlapping byte and word accesses.
+abbrev access : CPU → Bool → ℕ → ℕ → ℕ → Step
+access s load d offset width = elim s.stack [
+  | locals mem rest ↦ elim (leb (offset + width) mem.size) [
+    | false ↦ fault
+    | true ↦
+        let mask = (2 ^ width - 1) * 2 ^ offset in
+        let base_at = 256 ^ offset in
+        let mod_at = 256 ^ width in
+        let old = mem.bytes / base_at % mod_at in
+        elim load [
+          | true ↦ elim (eqb (bit_and mem.known mask) mask) [
+              | true ↦ put s d old
+              | false ↦ fault
+            ]
+          | false ↦ read s d λ x.
+              let fresh = record mem {
+                bytes = mem.bytes - old * base_at + (x % mod_at) * base_at;
+                known = bit_or mem.known mask;
+              } in
+              advance (record s { stack = locals fresh rest })
+        ]
+    ]
+  | _ ↦ fault
+]
+
+abbrev push : CPU → Step
+push s = elim s.link [
+  | some lr ↦ elim (leb (s.depth + 16) 65536) [
+    | true ↦ advance (record s { stack = saved lr s.stack; depth = s.depth + 16 })
+    | false ↦ fault
+    ]
+  | none ↦ fault
+]
+
+abbrev pop : CPU → Step
+pop s = elim s.stack [
+  | saved lr rest ↦ advance (record s { stack = rest; link = some lr; depth = s.depth - 16 })
+  | _ ↦ fault
+]
+
+abbrev reserve : CPU → ℕ → Step
+reserve s n = elim (eqb (n % 16) 0 && leb (s.depth + n) 65536) [
+  | false ↦ fault
+  | true ↦
+      let fresh : Frame = record { size = n; bytes = 0; known = 0 } in
+      advance (record s { stack = locals fresh s.stack; depth = s.depth + n })
+]
+
+abbrev free : CPU → ℕ → Step
+free s n = elim s.stack [
+  | locals mem rest ↦ elim (eqb n mem.size) [
+    | true ↦ advance (record s { stack = rest; depth = s.depth - n })
+    | false ↦ fault
+    ]
+  | _ ↦ fault
+]
+
+-- Architectural PC is the address of the current instruction. Reject a
+-- negative relative target rather than saturating natural subtraction.
+abbrev branch : CPU → ℕ → ℕ → Step
+branch s field modulus = elim (ltb field (modulus / 2)) [
+  | true ↦ jump (record s { pc = s.pc + field })
+  | false ↦ elim (leb modulus (s.pc + field)) [
+    | true ↦ jump (record s { pc = s.pc + field - modulus })
+    | false ↦ fault
+    ]
+]
+
+abbrev ret : CPU → Step
+ret s = elim s.link [ some lr ↦ jump (record s { pc = lr }) | none ↦ fault ]
+
+abbrev syscall : CPU → Step
+syscall s = read s 8 λ nr. elim (eqb nr 93 && eqb s.depth 0) [
+  | true ↦ read s 0 λ code. finish (code % 256)
+  | false ↦ fault
+]
+
+infix 5 if◌then◌else◌
+abbrev if◌then◌else◌ : Bool → Step → Step → Step
+if test then a else b = elim test [ true ↦ a | false ↦ b ]
+
+abbrev binary : CPU → ℕ → Step
+binary s w = read s 9 λ x. read s 10 λ y.
+  if eqb w 0x8b0a0129 then put s 9 (x + y)
+  else if eqb w 0xcb0a0129 then put s 9 (span + x - y)
+  else if eqb w 0x9b0a7d29 then put s 9 (x * y)
+  else if eqb w 0x8a0a0129 then put s 9 (bit_and x y)
+  else if eqb w 0xaa0a0129 then put s 9 (bit_or x y)
+  else if eqb w 0xca0a0129 then put s 9 (bit_xor x y)
+  else if eqb w 0x6b0a013f then cmp s x y
+  else if eqb w 0x1aca2129 then put s 9 (low (low x * 2 ^ (y % 32)))
+  else if eqb w 0x1aca2529 then put s 9 (low x / 2 ^ (y % 32))
+  else if eqb w 0x1aca092b then put s 11 (low x / low y)
+  else if eqb w 0x1b0aa569 then read s 11 (λ q. put s 9 (low (span + low x - low q * low y)))
+  else fault
+
+-- CSINC W9, WZR, WZR, inverse-condition. Only unsigned comparisons.
+abbrev select : CPU → ℕ → Step
+select s w =
+    if eqb w 0x1a9f17e9 then cset s eqb
+    else if eqb w 0x1a9f07e9 then cset s (λ a b. not (eqb a b))
+    else if eqb w 0x1a9f27e9 then cset s ltb
+    else if eqb w 0x1a9f87e9 then cset s leb
+    else if eqb w 0x1a9f97e9 then cset s (λ a b. ltb b a)
+    else if eqb w 0x1a9f37e9 then cset s (λ a b. leb b a)
+    else binary s w
+
+abbrev pub matches : ℕ → ℕ → ℕ → Bool
+matches w mask bits = eqb (bit_and w mask) bits
+
+abbrev misc : CPU → ℕ → Step
+misc s w =
+    let d = w % 32 in
+    let n = w / 32 % 32 in
+    let imm = w / 1024 % 4096 in
+    if eqb w 0xa9bf7bfd then push s
+    else if eqb w 0xa8c17bfd then pop s
+    else if eqb w 0x910003fd then advance s
+    else if matches w 0xffc003ff 0xd10003ff then reserve s imm
+    else if matches w 0xffc003ff 0x910003ff then free s imm
+    else if eqb w 0xd65f03c0 then ret s
+    else if eqb w 0xd4000001 then syscall s
+    else if eqb w 0xd2800ba8 then put s 8 93
+    else if matches w 0xffe00000 0x72a00000 then
+      read s d (λ x. put s d (x % 65536 + (w / 32 % 65536) * 65536))
+    else if matches w 0xffc003ff 0x7100015f then read s 10 (λ x. cmp s x imm)
+    else if matches w 0xff00001f 0x54000002 then elim s.flags [
+      | some (a, b) ↦ if leb b a then branch s (w / 32 % 524288) 524288 else advance s
+      | none ↦ fault
+    ]
+    else if matches w 0xfffffc00 0x12000000 then read s n (λ x. put s d (x % 2))
+    else if matches w 0xfffffc00 0x12001c00 then read s n (λ x. put s d (x % 256))
+    else if matches w 0xfffffc00 0x12003c00 then read s n (λ x. put s d (x % 65536))
+    else if matches w 0xffe0ffe0 0x2a0003e0 then read s (w / 65536 % 32) (λ x. put s d (low x))
+    else if eqb w 0xaa0903eb then read s 9 (put s 11)
+    else if eqb w 0x2a2903e9 then read s 9 (λ x. put s 9 (0xffffffff - low x))
+    else select s w
+
+-- Immediate unsigned byte/word accesses relative to SP, MOVZ, LSR, and
+-- branches account for most executed instructions. Other encodings below.
+abbrev pub step : CPU → ℕ → Step
+step s w =
+    let d = w % 32 in
+    let imm = w / 1024 % 4096 in
+    let offset = w / 32 % 524288 in
+    if leb 0x100000000 w then fault
+    else if matches w 0xffc003e0 0x390003e0 then access s false d imm 1
+    else if matches w 0xffc003e0 0x394003e0 then access s true d imm 1
+    else if matches w 0xffc003e0 0xb90003e0 then access s false d (4 * imm) 4
+    else if matches w 0xffc003e0 0xb94003e0 then access s true d (4 * imm) 4
+    else if matches w 0xffe00000 0x52800000 then put s d (w / 32 % 65536)
+    else if matches w 0xffc0ffff 0xd340fd2b then read s 9 (λ x. put s 11 (x / 2 ^ (w / 65536 % 64)))
+    else if matches w 0xff000000 0x34000000 then
+      read s d (λ x. if eqb (low x) 0 then branch s offset 524288 else advance s)
+    else if matches w 0xff000000 0xb5000000 then
+      read s d (λ x. if eqb x 0 then advance s else branch s offset 524288)
+    else if matches w 0xfc000000 0x14000000 then branch s (w % 67108864) 67108864
+    else if matches w 0xfc000000 0x94000000 then
+      branch (record s { link = some (s.pc + 1) }) (w % 67108864) 67108864
+    else misc s w
+
+-- The tail of the program is retained on fall-through. A jump seeks in
+-- the original word list. Execution consumes exactly one unit per step.
+abbrev resume :
+    (next : List ℕ → CPU → Option ℕ) → List ℕ → List ℕ → ℕ → Step → Option ℕ
+resume _ _ _ _ fault = none
+resume _ _ _ _ (finish value) = some value
+resume next _ rest pc (advance t) = next rest (record t { pc = pc + 1 })
+resume next code _ _ (jump t) = next (drop t.pc code) t
+
+abbrev execute : ℕ → List ℕ → List ℕ → CPU → Option ℕ
+execute zero _ _ _ = none
+execute (suc _) _ [] _ = none
+execute (suc fuel) code (w ∷ rest) s =
+    resume (execute fuel code) code rest s.pc (step s w)
+
+abbrev pub run : ℕ → List ℕ → Option ℕ
+run fuel code = execute fuel code code initial
+
+-- The proposition has no fuel and no mutable instruction cursor. At every
+-- step the fetched word is the one at the PC in the original text. There
+-- is deliberately no constructor for a fault or exhaustion of the text.
+pub data Trace (code : List ℕ) (value : ℕ) : CPU → Type 0 where
+  exits : (s : CPU) (w : ℕ) (rest : List ℕ)
+      → drop s.pc code ≡ w ∷ rest → step s w ≡ finish value
+      → Trace code value s
+  sequential : (s t : CPU) (w : ℕ) (rest : List ℕ)
+      → drop s.pc code ≡ w ∷ rest → step s w ≡ advance t
+      → Trace code value (record t { pc = s.pc + 1 }) → Trace code value s
+  transfer : (s t : CPU) (w : ℕ) (rest : List ℕ)
+      → drop s.pc code ≡ w ∷ rest → step s w ≡ jump t
+      → Trace code value t → Trace code value s
+
+abbrev pub Exits : List ℕ → ℕ → Type 0
+Exits code value = Trace code value initial
+
+mod _ (code : List ℕ) (value : ℕ) where
+  abbrev IsSound : (List ℕ → CPU → Option ℕ) → Type 0
+  IsSound evaluator = (remaining : List ℕ) (s : CPU)
+      → drop s.pc code ≡ remaining → evaluator remaining s ≡ some value
+      → Trace code value s
+
+  mod _ (next : List ℕ → CPU → Option ℕ) (ih : IsSound next)
+      (s : CPU) (w : ℕ) (rest : List ℕ) (at_pc : drop s.pc code ≡ w ∷ rest) where
+
+    resume_sound : (it : Step) → step s w ≡ it
+        → resume next code rest s.pc it ≡ some value → Trace code value s
+    resume_sound fault _ h = absurd (none-ne-some value h)
+    resume_sound (finish x) e h = exits s w rest at_pc (e ∙ ap finish (some-injective x value h))
+    resume_sound (advance t) e h =
+        sequential s t w rest at_pc e
+          (ih rest (record t { pc = s.pc + 1 })
+            (sym (drop-drop 1 s.pc code) ∙ ap (drop 1) at_pc) h)
+    resume_sound (jump t) e h =
+        transfer s t w rest at_pc e (ih (drop t.pc code) t refl h)
+
+  execute_sound : (fuel : ℕ) → IsSound (execute fuel code)
+  execute_sound zero _ _ _ h = absurd (none-ne-some value h)
+  execute_sound (suc _) [] _ _ h = absurd (none-ne-some value h)
+  execute_sound (suc fuel) (w ∷ rest) s at_pc h =
+      resume_sound (execute fuel code) (execute_sound fuel) s w rest at_pc (step s w) refl h
+
+pub sound : (fuel : ℕ) (code : List ℕ) (value : ℕ)
+    → run fuel code ≡ some value → Exits code value
+sound fuel code value = execute_sound code value fuel code initial refl
+
+-- A total transition function over architectural states. Fault and termination
+-- are absorbing. Runs take one instruction per tick until either occurs.
+pub data State : Type 0 where
+  active : CPU → State
+  stopped : ℕ → State
+  crashed : State
+
+abbrev pub next_state : ℕ → Step → State
+next_state _ fault = crashed
+next_state _ (finish v) = stopped v
+next_state pc (advance t) = active (record t { pc = pc + 1 })
+next_state _ (jump t) = active t
+
+abbrev pub fetched : CPU → List ℕ → State
+fetched _ [] = crashed
+fetched s (w ∷ _) = next_state s.pc (step s w)
+
+abbrev pub tick : List ℕ → State → State
+tick code (active s) = fetched s (drop s.pc code)
+tick _ crashed = crashed
+tick _ (stopped v) = stopped v
+
+pub record Run (code : List ℕ) : Type 0 where
+  pub state : ℕ → State
+  pub starts : state 0 ≡ active initial
+  pub follows : (n : ℕ) → state (suc n) ≡ tick code (state n)
+
+abbrev pub iterate : List ℕ → ℕ → State
+iterate _ zero = active initial
+iterate code (suc n) = tick code (iterate code n)
+
+pub exists_run : (code : List ℕ) → Run code
+exists_run code = record { state = iterate code; starts = refl; follows = λ _. refl }
+
+abbrev pub healthy : State → Bool
+healthy crashed = false
+healthy _ = true
+
+pub record Outcome (code : List ℕ) (r : Run code) (value : ℕ) : Type 0 where
+  pub safe : (n : ℕ) → r.state n ≡ crashed → ⊥
+  pub halts : (n : ℕ) × ((later : ℕ) → r.state (n + later) ≡ stopped value)
+
+mod _ {code : List ℕ} (r : Run code) where
+  take_step : (n : ℕ) (s : CPU) (w : ℕ) (rest : List ℕ) (it : Step)
+      → r.state n ≡ active s → drop s.pc code ≡ w ∷ rest → step s w ≡ it
+      → r.state (suc n) ≡ next_state s.pc it
+  take_step n s w rest it at fetch does =
+      r.follows n ∙ ap (tick code) at ∙ ap (fetched s) fetch ∙ ap (next_state s.pc) does
+
+  complete : {v : ℕ} {s : CPU} → Trace code v s
+      → (n : ℕ) → r.state n ≡ active s → (time : ℕ) × (r.state time ≡ stopped v)
+  complete (exits s w rest fetch exit) n at =
+      (suc n, take_step n s w rest _ at fetch exit)
+  complete (sequential s t w rest fetch move tail) n at =
+      complete tail (suc n) (take_step n s w rest _ at fetch move)
+  complete (transfer s t w rest fetch move tail) n at =
+      complete tail (suc n) (take_step n s w rest _ at fetch move)
+
+  stable : (t : ℕ) (s : State) → r.state t ≡ s → tick code s ≡ s
+      → (m : ℕ) → r.state (t + m) ≡ s
+  stable t s same _ zero = ap r.state (add-zero t) ∙ same
+  stable t s same fixed (suc m) =
+      ap r.state (add-suc t m) ∙ r.follows (t + m)
+        ∙ ap (tick code) (stable t s same fixed m) ∙ fixed
+
+  pub all_runs : {v : ℕ} → Exits code v → Outcome code r v
+  all_runs {v} proof =
+      let (time, same) = complete proof 0 r.starts in
+      let stays = stable time (stopped v) same refl in
+      record {
+        safe = λ n bad. false≢true (ap healthy
+          (sym (stable n crashed bad refl time) ∙ ap r.state (add_comm n time) ∙ stays n));
+        halts = (time, stays);
+      }
+
+  abbrev status : State → ℕ
+  status (stopped v) = v
+  status _ = 0
+
+  pub unique_exit : {v : ℕ} → Outcome code r v → (t u : ℕ) → r.state t ≡ stopped u → u ≡ v
+  unique_exit observed t u seen =
+      let (when, stays) = observed.halts in
+      ap status (sym (stable t (stopped u) seen refl when) ∙ ap r.state (add_comm t when) ∙ stays t)

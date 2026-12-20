@@ -1,0 +1,263 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleArmProof.Fair and RattleHeapFair.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleArmProof.Fair use MayShow, blank, source
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use
+    Behavior, Explains, Explanation, HangingCalls, MayAsk, Shows, Snapshot, Source, StartsIn,
+    all_asks, at_most, exited, has_returned, refusals_in, running, takes_at_most
+from RattleBehavior.Budget use Usage, mapped_bytes, new_threads, usage
+from RattleDenotation.Platform use Event, map_refused, spawn_refused
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use Value
+from RattleMachine.Fairness use IsFair, Run, access_count, in_calls, is_runnable, missed_writes
+from RattleMachine.History use Message
+from RattleMachine.Machine use
+    MayEnd, State, Step, Steps, first_step, halted, is_asleep, no_steps, pauses, returned, trace_of
+from RattleThreadFair.Observation use
+    Outcome, ShapeFor, clone_request, cloned, denied, map_request, mapping, refused, success,
+    value_for
+from native.Bool use leb
+from std.Bool use Bool, cond, false, false≢true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Only a refusal appears on the internal MIR trace. Neither a futex
+-- nor a successful map or spawn is an external call in this semantics.
+abbrev events : Outcome → List Event
+events refused = [ map_refused 4096 ]
+events denied = [ spawn_refused 0 ]
+events success = []
+
+abbrev final : ℕ → Outcome → State
+final k result = halted (returned (Value.int u8 (pos (value_for k result)))) (events result)
+
+abbrev pub Ends : Program → ℕ → ℕ → Outcome → Type 0
+Ends p entry k result =
+    MayEnd p (main_call entry) (returned (Value.int u8 (pos (value_for k result)))) (events result)
+
+mod _ {p : Program} where
+  pub record Extension (first last : State) : Type 0 where
+    pub run : Run p
+    pub initial : first ≡ run.state 0
+    pub since : ℕ
+    pub settled : (t : ℕ) → since ≤ t → run.state t ≡ last
+    pub misses : (t : ℕ) → since ≤ t → missed_writes (run.step t) ≡ []
+
+  mod _ (before : State) (run : Run p) (step : Step p before (run.state 0)) where
+    abbrev states : ℕ → State
+    states zero = before
+    states (suc t) = run.state t
+
+    abbrev prepend : Run p
+    prepend = record { state = states; step = elim [ zero ↦ step | suc t ↦ run.step t ] }
+
+  abbrev extend : {first last : State} → Steps p first last → Extension first last
+  extend (no_steps state) = record {
+    run = record { state = λ _. state; step = λ _. pauses state };
+    initial = refl;
+    since = 0;
+    settled = λ _ _. refl;
+    misses = λ _ _. refl;
+  }
+  extend {first} (first_step step rest) =
+      let tail = extend rest in
+      record {
+        run = prepend first tail.run (subst (Step p first) tail.initial step);
+        initial = refl;
+        since = suc tail.since;
+        settled = elim [
+          | zero ↦ λ never. absurd (omega only never)
+          | suc t ↦ λ late. tail.settled t (omega only late)
+        ];
+        misses = elim [
+          | zero ↦ λ never. absurd (omega only never)
+          | suc t ↦ λ late. tail.misses t (omega only late)
+        ];
+      }
+
+  -- Once halted there are neither runnable threads nor missed writes.
+  fair :
+      {first : State} {k : ℕ} {result : Outcome} (it : Extension first (final k result))
+      (hang : HangingCalls)
+      → IsFair (in_calls hang) it.run
+  fair it hang = record {
+    to_threads = λ id now.
+        let late = now + it.since in
+        (late, omega,
+          λ ready. absurd (false≢true (
+              sym (ap (λ state. is_runnable (in_calls hang) state id) (it.settled late omega))
+              ∙ ready)));
+    to_writes = λ now. (it.since,
+        λ t late.
+          ap (all λ (write : Message). leb (access_count (it.run.state now)) write.access)
+            (it.misses t late));
+  }
+
+abbrev pub Visible : State → Usage → Snapshot → Type 0
+Visible state used snapshot =
+    Shows state snapshot.status snapshot.trace
+    × MayAsk defaults state used snapshot.ledger.asked
+    × ((has_size : ℕ → Bool)
+        → refusals_in has_size (λ _. false) (trace_of state)
+          ≤ snapshot.ledger.refused_maps has_size)
+    × ((most : ℕ)
+        → refusals_in (at_most most) (takes_at_most defaults most) (trace_of state)
+          ≤ snapshot.ledger.refused_maps (at_most most) + snapshot.ledger.refused_threads)
+
+abbrev pub requests : State → Usage
+requests (RattleMachine.Machine.running threads world) = all_asks defaults (is_asleep world) threads
+requests _ = λ _. 0
+
+pub at_map : (state : State) (used : Usage)
+    → requests state mapped_bytes ≡ 4096
+    → MayAsk defaults state used map_request
+at_map (halted _ _) _ _ = tt
+at_map (RattleMachine.Machine.running _ _) _ same = elim [
+  | mapped_bytes ↦ omega only same
+  | _ ↦ omega
+]
+
+-- For stack request 0 the source budget permits the default stack.
+-- The child executable uses no stack and only the original mapped page.
+pub at_clone : (state : State) (used : Usage)
+    → requests state mapped_bytes ≡ 65536
+    → requests state new_threads ≡ 1
+    → MayAsk defaults state used clone_request
+at_clone (halted _ _) _ _ _ = tt
+at_clone (RattleMachine.Machine.running _ _) _ bytes count = elim [
+  | mapped_bytes ↦ omega only bytes
+  | new_threads ↦ omega only count
+  | _ ↦ omega
+]
+
+counted : (test : Bool) → 0 + cond test 1 0 ≤ 1
+counted false = omega
+counted _ = omega
+
+ending : (k : ℕ) (result : Outcome) (used : Usage)
+    → Visible (final k result) used (cloned result (exited (value_for k result)))
+ending _ refused _ = (has_returned, tt, λ _. omega, λ _. omega)
+ending _ denied _ = (has_returned, tt, λ _. omega, λ most. counted (takes_at_most defaults most 0))
+ending _ success _ = (has_returned, tt, λ _. omega, λ _. omega)
+
+-- A finite script supplies the observable running states. This part
+-- records exactly what can be seen at each of the two system calls.
+mod _ (p : Program) (entry k : ℕ) (result : Outcome) where
+  abbrev src : Source
+  src = source p entry defaults
+
+  abbrev pub path_run : Ends p entry k result → Run p
+  path_run path = (extend path.2).run
+
+  pub record Witness : Type 0 where
+    pub path : Ends p entry k result
+    pub map_time : ℕ
+    pub clone_time : ℕ
+    pub ordered : map_time ≤ clone_time
+    pub initial : Explains src (path_run path) 0 (blank running)
+    pub map_visible : Explains src (path_run path) map_time (mapping result running)
+    pub clone_visible : Explains src (path_run path) clone_time (cloned result running)
+
+  mod _ (w : Witness) where
+    abbrev it : Extension {p = p} w.path.0 (final k result)
+    it = extend w.path.2
+
+    starts : StartsIn src (it.run.state 0)
+    starts = subst (StartsIn src) it.initial w.path.1
+
+    last :
+        (t : ℕ) → it.since ≤ t → Explains src it.run t (cloned result (exited (value_for k result)))
+    last t late =
+        subst
+          (λ state.
+            Visible state (usage defaults it.run t) (cloned result (exited (value_for k result))))
+          (sym (it.settled t late)) (ending k result (usage defaults it.run t))
+
+    pub before_map : MayShow src (blank running)
+    before_map = ∣ (it.run, 0, starts, w.initial) ∣₁
+
+    pub after_map : MayShow src (mapping result running)
+    after_map = ∣ (it.run, w.map_time, starts, w.map_visible) ∣₁
+
+    pub after_clone : MayShow src (cloned result running)
+    after_clone = ∣ (it.run, w.clone_time, starts, w.clone_visible) ∣₁
+
+    pub after_exit : MayShow src (cloned result (exited (value_for k result)))
+    after_exit = ∣ (it.run, it.since, starts, last it.since omega) ∣₁
+
+    -- Keep the MIR clock at the request throughout each running phase.
+    -- The last phase advances forever through the halted suffix.
+    mod _ (hang : HangingCalls) (b : Behavior) (shape : ShapeFor k b result) where
+      abbrev Side : ℕ → Type 0
+      Side t =
+          (t < shape.mapped)
+          ⊎ ((shape.mapped ≤ t) × (t < shape.spawned))
+          ⊎ ((shape.spawned ≤ t) × (t < shape.until))
+          ⊎ (shape.until ≤ t)
+
+      side : (t : ℕ) → Side t
+      side t = omega
+
+      abbrev late_time : ℕ → ℕ
+      late_time t = it.since + w.clone_time + t
+
+      abbrev stamp : (t : ℕ) → Side t → ℕ
+      stamp _ (inl _) = 0
+      stamp _ (inr (inl _)) = w.map_time
+      stamp _ (inr (inr (inl _))) = w.clone_time
+      stamp t (inr (inr (inr _))) = late_time t
+
+      monotone : (t : ℕ) (a : Side t) (b : Side (suc t)) → stamp t a ≤ stamp (suc t) b
+      monotone _ (inl _) _ = omega
+      monotone _ (inr (inl (late, _))) (inl early) = absurd (omega only (late, early))
+      monotone _ (inr (inl _)) (inr (inl _)) = omega
+      monotone _ (inr (inl _)) (inr (inr (inl _))) = w.ordered
+      monotone _ (inr (inl _)) (inr (inr (inr _))) = omega only w.ordered
+      monotone _ (inr (inr (inl (late, _)))) (inl early) =
+          absurd (omega only (late, early, shape.ordered))
+      monotone _ (inr (inr (inl (late, _)))) (inr (inl (_, early))) =
+          absurd (omega only (late, early))
+      monotone _ (inr (inr (inl _))) (inr (inr (inl _))) = omega
+      monotone _ (inr (inr (inl _))) (inr (inr (inr _))) = omega
+      monotone _ (inr (inr (inr late))) (inl early) =
+          absurd (omega only (late, early, shape.ordered, shape.later))
+      monotone _ (inr (inr (inr late))) (inr (inl (_, early))) =
+          absurd (omega only (late, early, shape.later))
+      monotone _ (inr (inr (inr late))) (inr (inr (inl (_, early)))) =
+          absurd (omega only (late, early))
+      monotone _ (inr (inr (inr _))) (inr (inr (inr _))) = omega
+
+      unbounded : (n : ℕ) (s : Side (shape.until + n)) → n ≤ stamp (shape.until + n) s
+      unbounded _ (inl early) = absurd (omega only (early, shape.ordered, shape.later))
+      unbounded _ (inr (inl (_, early))) = absurd (omega only (early, shape.later))
+      unbounded _ (inr (inr (inl (_, early)))) = absurd (omega only early)
+      unbounded _ (inr (inr (inr _))) = omega
+
+      matches : (t : ℕ) (s : Side t) → Explains src it.run (stamp t s) (b t)
+      matches t (inl early) = subst (Explains src it.run 0) (sym (shape.before t early)) w.initial
+      matches t (inr (inl (late, early))) =
+          subst (Explains src it.run w.map_time) (sym (shape.during t late early)) w.map_visible
+      matches t (inr (inr (inl (late, early)))) =
+          subst (Explains src it.run w.clone_time) (sym (shape.after_spawn t late early))
+            w.clone_visible
+      matches t (inr (inr (inr late))) =
+          subst (Explains src it.run (late_time t)) (sym (shape.after t late))
+            (last (late_time t) omega)
+
+      pub explain : Explanation src hang b
+      explain = record {
+        run = it.run;
+        starts = starts;
+        is_fair = fair {k = k} {result = result} it hang;
+        clock = λ t. stamp t (side t);
+        never_goes_back = λ t. monotone t (side t) (side (suc t));
+        never_stops = λ n. (shape.until + n, unbounded n (side (shape.until + n)));
+        explains = λ t. matches t (side t);
+      }

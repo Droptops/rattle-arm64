@@ -1,0 +1,7 @@
+7.59, Rev: exported ASUS-GX10 aarch64
+15 ArmARM-N.a CATs match tagged release d23efd27bbd1cd0220e7502036875ba262fee3e9
+aarch64.cat c5040e8b7de20a68d9e0ee67e950013d85c1747fd63983faf9ce830651cfef1b
+PASS aarch64.cat 54 cases {'Sometimes': 25, 'Never': 24, 'Always': 5}
+PASS sc.cat 54 cases {'Never': 42, 'Sometimes': 7, 'Always': 5}
+Arm Sometimes, SC Never 18 guide/SB, guide/LB, guide/MP, guide/IRIW, guide/WRC, guide/2+2w, tests/MP_STLR_LDR, tests/MP_LDADDAL_LDR, tests/MP_SWPAL_LDR, tests/MP_CASAL_LDR, tests/MP_STR_LDAR, tests/MP_STR_LDR, tests/MP_LDADD_LDAR, tests/MP_LDADD_LDR, tests/MP_SWP_LDAR, tests/MP_SWP_LDR, tests/MP_CAS_LDAR, tests/MP_CAS_LDR
+PASS 108 model/test combinations

@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Nonvacuity and a strict separation. This is the two-thread,
+-- two-address plain store-buffering example RING2_PLAIN in herd.py.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use Bool, true, false, false≢true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ap, subst, sym, ◌∙◌, ◌≡◌
+from GeneralMemory.Relations use
+    Program, Arm, Event, R, W, Read, Write, Rmw, Guard, Fr, Covered, none,
+    after_rcpc, before_release, after_acquire, release_acquire, dmb, dmb_ld, dmb_st
+
+abbrev reads : ℕ → Bool
+reads (suc (suc (suc zero))) = true
+reads (suc (suc (suc (suc (suc zero))))) = true
+reads _ = false
+
+abbrev writes : ℕ → Bool
+writes zero = true
+writes (suc zero) = true
+writes (suc (suc zero)) = true
+writes (suc (suc (suc (suc zero)))) = true
+writes _ = false
+
+abbrev owner : ℕ → ℕ
+owner zero = 0
+owner (suc zero) = 1
+owner (suc (suc zero)) = 2
+owner (suc (suc (suc zero))) = 2
+owner _ = 3
+
+abbrev loc : ℕ → ℕ
+loc (suc zero) = 1
+loc (suc (suc (suc zero))) = 1
+loc (suc (suc (suc (suc zero)))) = 1
+loc _ = 0
+
+abbrev stored : ℕ → ℕ
+stored zero = 0
+stored (suc zero) = 0
+stored _ = 1
+
+-- Slots 0,1 initialize x,y. Thread 2 writes x at 2 and reads y at 3.
+-- Thread 3 writes y at 4 and reads x at 5. Both loads read zero.
+abbrev pub sb : Program
+sb = record {
+    size = 6; reads = reads; writes = writes; owner = owner; loc = loc;
+    acquire = λ _. false; rcpc = λ _. false; release = λ _. false;
+    returning = λ _. true; fence = λ _. none; src = loc; rank = λ i. i;
+    stored = stored; observed = λ _. 0;
+}
+
+abbrev stamp : Event → ℕ
+stamp (R _) = 3
+stamp (W i) = i + i
+
+abbrev ob : Event → Event → Bool
+ob x y = ltb (stamp x) (stamp y)
+
+pub reader : (i : ℕ) → Read sb i → (i ≡ 3) ⊎ (i ≡ 5)
+reader zero r = absurd (false≢true r.1)
+reader (suc zero) r = absurd (false≢true r.1)
+reader (suc (suc zero)) r = absurd (false≢true r.1)
+reader (suc (suc (suc zero))) _ = inl refl
+reader (suc (suc (suc (suc zero)))) r = absurd (false≢true r.1)
+reader (suc (suc (suc (suc (suc zero))))) _ = inr refl
+reader (suc (suc (suc (suc (suc (suc _)))))) r = absurd (omega only r.0)
+
+writer : (i : ℕ) → Write sb i →
+    ((i ≡ 0) × (loc i ≡ 0) × (owner i ≡ 0))
+    ⊎ ((i ≡ 1) × (loc i ≡ 1) × (owner i ≡ 1))
+    ⊎ ((i ≡ 2) × (loc i ≡ 0) × (owner i ≡ 2))
+    ⊎ ((i ≡ 4) × (loc i ≡ 1) × (owner i ≡ 3))
+writer zero _ = inl (refl, refl, refl)
+writer (suc zero) _ = inr (inl (refl, refl, refl))
+writer (suc (suc zero)) _ = inr (inr (inl (refl, refl, refl)))
+writer (suc (suc (suc zero))) w = absurd (false≢true w.1)
+writer (suc (suc (suc (suc zero)))) _ = inr (inr (inr (refl, refl, refl)))
+writer (suc (suc (suc (suc (suc zero))))) w = absurd (false≢true w.1)
+writer (suc (suc (suc (suc (suc (suc _)))))) w = absurd (omega only w.0)
+
+at_read : (i : ℕ) → Read sb i → ((i ≡ 3) × (loc i ≡ 1) × (owner i ≡ 2))
+    ⊎ ((i ≡ 5) × (loc i ≡ 0) × (owner i ≡ 3))
+at_read i r = elim (reader i r) [
+  | inl eq ↦ inl (eq, ap loc eq, ap owner eq)
+  | inr eq ↦ inr (eq, ap loc eq, ap owner eq)
+]
+
+only_initial : (i : ℕ) → Read sb i → Write sb (sb.src i)
+only_initial i r = elim (reader i r) [
+  | inl eq ↦ subst (λ k. Write sb (sb.src k)) (sym eq) (omega, refl)
+  | inr eq ↦ subst (λ k. Write sb (sb.src k)) (sym eq) (omega, refl)
+]
+
+no_rmw : (i : ℕ) → Rmw sb i → ⊥
+no_rmw i a = omega only (reader i a.0, writer i a.1)
+
+no_guard : {x y : Event} → Guard sb x y → ⊥
+no_guard (before_release _ _ eq) = false≢true eq
+no_guard (after_acquire _ _ eq) = false≢true eq
+no_guard (after_rcpc _ _ eq) = false≢true eq
+no_guard (release_acquire _ _ eq _) = false≢true eq
+no_guard (dmb _ _ _ _ eq) = cc only eq
+no_guard (dmb_ld _ _ _ _ eq _) = cc only eq
+no_guard (dmb_st _ _ _ _ eq) = cc only eq
+
+fr_info : (i j : ℕ) → Fr sb i j → (2 ≤ j) × (owner j ≡ owner i → ⊥)
+fr_info i j f =
+    let read = at_read i f.0 in
+    let write = writer j f.1.1 in
+    let same : loc i ≡ loc j = sym (id_loc i f.0) ∙ f.1.2 in
+    (omega only (read, write, same, f.1.3),
+     λ eq. omega only (read, write, same, f.1.3, eq))
+  where
+    id_loc : (k : ℕ) → Read sb k → loc (loc k) ≡ loc k
+    id_loc k r = elim (reader k r) [
+      | inl eq ↦ subst (λ x. loc (loc x) ≡ loc x) (sym eq) refl
+      | inr eq ↦ subst (λ x. loc (loc x) ≡ loc x) (sym eq) refl
+    ]
+
+pub allowed : Arm sb
+allowed = record {
+    source = only_initial;
+    location = λ i r. elim (reader i r) [
+      | inl eq ↦ subst (λ x. loc (loc x) ≡ loc x) (sym eq) refl
+      | inr eq ↦ subst (λ x. loc (loc x) ≡ loc x) (sym eq) refl
+    ];
+    value = λ i r. elim (reader i r) [
+      | inl eq ↦ subst (λ x. 0 ≡ stored (loc x)) (sym eq) refl
+      | inr eq ↦ subst (λ x. 0 ≡ stored (loc x)) (sym eq) refl
+    ];
+    unique = λ i j _ _ _ eq. eq;
+    ob = ob;
+    external = λ x bad. omega only ((ltb-eq-true_iff _ _).0 bad);
+    trans = λ x y z a b. (ltb-eq-true_iff _ _).1 (omega only
+        ((ltb-eq-true_iff _ _).0 a, (ltb-eq-true_iff _ _).0 b));
+    aob = λ i a. absurd (no_rmw i a);
+    bob = λ x y _ _ _ guard. absurd (no_guard guard);
+    rfe = λ i r _. (ltb-eq-true_iff _ _).1 (omega only (at_read i r));
+    coe_edge = λ i j co _. (ltb-eq-true_iff _ _).1 (omega only co.3);
+    fre = λ i j f _. (ltb-eq-true_iff _ _).1 (omega only (fr_info i j f).0);
+    coRW = λ i r _ le. omega only (at_read i r, le);
+    coWW = λ i j co po. omega only (co.3, po.1);
+    coWR = λ i j f po. (fr_info i j f).1 po.0;
+    atomic = λ i j a _ _. absurd (no_rmw i a);
+}
+
+pub uncovered : Covered sb → ⊥
+uncovered c = no_guard (c (W 2) (R 3) (omega, refl) (omega, refl) (refl, omega))

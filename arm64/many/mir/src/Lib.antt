@@ -1,0 +1,131 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Refusal
+pub mod Program
+pub mod Spawns
+pub mod Guarantee
+pub mod Verified
+pub from RattleManyMir.Verified use
+    claim_at, code_at, correct_at, linked_at, same_at, typed_at, verified_at,
+    safe_at, never_faults, never_panics, never_zero
+pub from RattleManyMir.Program use a_byte, launch, parent, child, functions, program_at
+from RattleDenotation.Platform use map_refused, spawn_refused
+from RattleDenotation.Program use Program as Whole
+from RattleGuarantees.Guarantee use main_call
+from RattleMachine.Machine use MayEnd, returned
+use RattleMachineTests.Run as R
+from RattleMachineTests.Script use no_scripts
+from RattleTrees.Proofs.Tree use root-node
+from std.List use [], ◌∷◌
+from std.Path use refl
+from std.Option use Option, some, none
+from RattleMachine.Machine use halted, Steps, Starts, State, no_steps, first_step
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌-◌, ◌<◌
+
+abbrev pub map_failed : R.Schedule
+map_failed = [ (0, R.heap_is_full) ]
+
+-- The normal scheduler always grants. The secondary scheduler declines
+-- the spawn at index i (zero-based), using the kernel's spawn_fails rule.
+abbrev pub clone_failed : ℕ → R.Schedule
+clone_failed zero = [ (0, 1) ]
+clone_failed (suc i) = (0, 0) ∷ clone_failed i
+
+-- One main-thread turn per spawn, then wait. Worker 1 writes and wakes.
+abbrev pub ran : ℕ → R.Schedule
+ran zero = [ (0, 0), (1, 0), (1, 0) ]
+ran (suc i) = (0, 0) ∷ ran i
+
+mod _ (n : ℕ) where
+  abbrev pub initial_at : R.ScriptState (program_at n) (no_scripts (program_at n))
+  initial_at = R.first_state (program_at n) (no_scripts (program_at n)) (main_call 2) [] []
+
+  abbrev pub start_at : State
+  start_at = R.state_of (program_at n) (no_scripts (program_at n)) initial_at
+
+  abbrev pub begins_at : Starts (program_at n) (main_call 2) start_at
+  begins_at = (R.placement (program_at n) (no_scripts (program_at n)), rw root-node)
+
+  abbrev pub Finishes : Type 0
+  Finishes = R.Finishes (program_at n) (no_scripts (program_at n)) start_at
+
+  abbrev pub StepsOfAt : Finishes → Type 0
+  StepsOfAt none = Unit
+  StepsOfAt (some (last, _)) = Steps (program_at n) start_at (halted last.0 last.1)
+
+  abbrev pub steps_of : (found : Finishes) → StepsOfAt found
+  steps_of none = tt
+  steps_of (some (_, proof)) = proof tt
+
+  abbrev pub run : R.Schedule → Finishes
+  run schedule = R.run (program_at n) (no_scripts (program_at n)) (100 + 4 * n) schedule initial_at
+
+  abbrev pub declined : ℕ → Finishes
+  declined i = Refusal.run (program_at n) (no_scripts (program_at n)) (100 + 4 * n) (clone_failed i) initial_at
+
+  abbrev pub mapped_steps : StepsOfAt (run (ran n))
+  mapped_steps = steps_of (run (ran n))
+
+  abbrev pub refused_steps : StepsOfAt (run map_failed)
+  refused_steps = steps_of (run map_failed)
+
+  abbrev pub denied_steps : (i : ℕ) → StepsOfAt (declined i)
+  denied_steps i = steps_of (declined i)
+
+abbrev pub program : Whole
+program = program_at 2
+
+abbrev pub mapped : MayEnd program (main_call 2) (returned (a_byte 42)) []
+mapped = (start_at 2, begins_at 2, mapped_steps 2)
+
+abbrev pub refused : MayEnd program (main_call 2) (returned (a_byte 1)) [ map_refused 4096 ]
+refused = (start_at 2, begins_at 2, refused_steps 2)
+
+abbrev pub denied : MayEnd program (main_call 2) (returned (a_byte 2)) [ spawn_refused 0 ]
+denied = (start_at 2, begins_at 2, denied_steps 2 0)
+
+abbrev pub denied_late : MayEnd program (main_call 2) (returned (a_byte 2)) [ spawn_refused 0 ]
+denied_late = (start_at 2, begins_at 2, denied_steps 2 1)
+
+-- Main waits, then both workers store before either is allowed to wake it.
+pub competing : MayEnd program (main_call 2) (returned (a_byte 42)) []
+competing = R.by_running program (no_scripts program) (main_call 2)
+    [ (0, 0), (0, 0), (0, 0), (1, 0), (2, 0), (1, 0), (2, 0) ] (returned (a_byte 42), []) refl
+
+-- A worker may publish while the parent is still attempting later spawns.
+-- Here worker 1 even completes before the second spawn is refused.
+abbrev pub early : MayEnd program (main_call 2) (returned (a_byte 2)) [ spawn_refused 0 ]
+early =
+    let found = Refusal.run program (no_scripts program) 100
+          [ (0, 0), (1, 0), (1, 0), (0, 1) ] (initial_at 2) in
+    (start_at 2, begins_at 2, steps_of 2 found)
+
+-- The parent can retry after a spurious wake and an acquire read of zero.
+pub retry : MayEnd program (main_call 2) (returned (a_byte 42)) []
+retry = R.by_running program (no_scripts program) (main_call 2)
+    [ (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (2, 0), (2, 0) ] (returned (a_byte 42), []) refl
+
+-- The proofs below do not unfold a script once per child. Spawns.build
+-- proves every intermediate prefix by induction on the successful count.
+chain : {n : ℕ} {a b c : State}
+    → Steps (program_at n) a b → Steps (program_at n) b c → Steps (program_at n) a c
+chain (no_steps _) tail = tail
+chain (first_step s rest) tail = first_step s (chain rest tail)
+
+pub map_refusal : (n : ℕ)
+    → MayEnd (program_at n) (main_call 2) (returned (a_byte 1)) [ map_refused 4096 ]
+map_refusal n =
+    (start_at n, begins_at n, chain (Spawns.before_map n) (Spawns.refused n))
+
+pub spawn_refusal : (n i : ℕ) → i < n
+    → MayEnd (program_at n) (main_call 2) (returned (a_byte 2)) [ spawn_refused 0 ]
+spawn_refusal n i early =
+    let rest = n - suc i in
+    (start_at n, begins_at n,
+      chain (Spawns.build n i (suc rest) (omega only early)) (Spawns.denied n i rest))
+
+pub success : (n : ℕ) → 0 < n
+    → MayEnd (program_at n) (main_call 2) (returned (a_byte 42)) []
+success zero never = absurd (omega only never)
+success (suc i) _ =
+    (start_at (suc i), begins_at (suc i),
+      chain {n = suc i} (Spawns.build (suc i) (suc i) 0 omega) (Spawns.complete (suc i) i))

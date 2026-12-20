@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Register observations at the boundary of a binary instruction sequence.
+-- Operands initially occupy X9 and X10. A fallthrough observes X9. On a
+-- taken fault branch only the next PC matters. PC units are aligned words.
+use ArmALU.Branch as B
+use ArmTranslation.Dispatch as D
+use ArmTranslation.Layout as A
+use ArmTranslation.Lower as L
+use Prim.Native.Nat
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleIntegers.Integer use pos
+use RattleLanguage.Operators as O
+use RattleLanguage.Syntax as M
+use RattleLanguage.Value as V
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, not
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub limit : ℕ
+limit = 0x10000000000000000
+
+pub data Result : Type 0 where
+  reject : Result
+  next : ℕ → Result
+  jump : ℕ → Result
+
+abbrev pub finish : ℕ → ℕ → ℕ → Bool → ℕ → Result
+finish op cc target carry n =
+    cond (eqb op 0x54)
+      (cond (eqb cc 2) (cond carry (jump target) (next n))
+        (cond (eqb cc 3) (cond carry (next n) (jump target)) reject))
+      reject
+
+abbrev pub cset : ℕ → ℕ → ℕ → Result
+cset b x y =
+    let flag = λ (bit : Bool). next (cond bit 1 0) in
+    let z = eqb x y in
+    let c = leb y x in
+    cond (eqb b 0x9a9f17e9) (flag z) (
+      cond (eqb b 0x9a9f07e9) (flag (not z)) (
+        cond (eqb b 0x9a9f27e9) (flag (not c)) (
+          cond (eqb b 0x9a9f87e9) (flag (leb x y))
+            (cond (eqb b 0x9a9f97e9) (flag (ltb y x)) (cond (eqb b 0x9a9f37e9) (flag c) reject)))))
+
+abbrev pub branch : ℕ → ℕ → Bool → ℕ → Result
+branch pc w = finish (w / 0x1000000) (w % 32) (D.target pc w)
+
+-- CBZ/CBNZ also encode signed imm19, with Rt in the bottom five bits.
+abbrev pub conditional : ℕ → ℕ → ℕ → ℕ → ℕ → Result → Result
+conditional = λ prefix reg target x10 x11 after.
+    cond (eqb prefix 0xb4) (cond (eqb reg 10) (cond (eqb x10 0) (jump target) after) reject) (
+      cond (eqb prefix 0xb5) (cond (eqb reg 11) (cond (eqb x11 0) after (jump target)) reject)
+        reject)
+
+abbrev pub test : ℕ → ℕ → ℕ → ℕ → Result → Result
+test pc w = conditional (w / 0x1000000) (w % 32) (D.target pc w)
+
+abbrev pub run : ℕ → List ℕ → ℕ → ℕ → Result
+run pc [ a, b, c ] x y =
+    cond (eqb c 0x9aca2129)
+      (cond (eqb a 0xf101015f) (branch (pc + 1) b (leb 64 y) ((x * 2 ^ (y % 64)) % limit)) reject)
+      (cond (eqb c 0x9aca2529)
+        (cond (eqb a 0xf101015f) (branch (pc + 1) b (leb 64 y) (x / 2 ^ (y % 64))) reject)
+        (cond (eqb c 0x9b0a7d29)
+          (cond (eqb a 0x9bca7d2b) (test (pc + 1) b y (x * y / limit) (next (x * y % limit)))
+            reject)
+          (cond (eqb b 0x9aca092b)
+            (cond (eqb c 0xaa0b03e9) (test pc a y 0 (next (x / y))) (
+              cond (eqb c 0x9b0aa569) (test pc a y 0 (next ((x + limit - (x / y) * y) % limit)))
+                reject))
+            reject)))
+run pc [ w, b ] x y =
+    cond (eqb w 0xab0a0129) (branch (pc + 1) b (leb limit (x + y)) ((x + y) % limit)) (
+      cond (eqb w 0xeb0a0129) (branch (pc + 1) b (leb y x) ((x + limit - y) % limit))
+        (cond (eqb w 0xeb0a013f) (cset b x y) reject))
+run _ [ w ] x y = cond (eqb w 0x8a0a0129) (next (Nat.bit_and x y)) (
+    cond (eqb w 0xaa0a0129) (next (Nat.bit_or x y))
+      (cond (eqb w 0xca0a0129) (next (Nat.bit_xor x y)) reject))
+run _ _ _ _ = reject
+
+abbrev pub value : ℕ → V.Value
+value x = V.int M.u64 (pos x)
+
+abbrev pub observe : ℕ → Option V.Value → Result
+observe target none = jump target
+observe _ (some (V.int M.u64 (pos n))) = next n
+observe _ (some (V.bool b)) = next (cond b 1 0)
+observe _ _ = reject
+
+abbrev pub words : A.Link → M.BinaryOp → ℕ → ℕ → List ℕ → List ℕ
+words link op = (L.binary link op 64).at
+
+abbrev pub Correct : A.Link → M.BinaryOp → ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+Correct link op pc ret exits x y =
+    run pc (words link op pc ret exits) x y
+    ≡ observe link.trap (O.binary_value op (value x) (value y))
+
+pub taken : (cc pc dst : ℕ)
+    → cc < 16
+    → B.Near pc dst
+    → (carry : Bool) (n : ℕ)
+    → branch pc (A.near (0x54000000 + cc) pc dst) carry n ≡ finish 0x54 cc dst carry n
+taken cc pc dst small near carry n =
+    let (a, b, c) = B.decoded 0x54 cc pc dst small near in
+    ap (λ w. branch pc w carry n) (B.emitted 0x54 cc pc dst near) ∙ λ i.
+    finish (a i) (b i) (c i) carry n
+
+pub tested : (base reg pc dst : ℕ)
+    → reg < 16
+    → B.Near pc dst
+    → (x10 x11 : ℕ) (after : Result)
+    → test pc (A.near (base * 0x1000000 + reg) pc dst) x10 x11 after
+      ≡ conditional base reg dst x10 x11 after
+tested base reg pc dst small near x10 x11 after =
+    let (a, b, c) = B.decoded base reg pc dst small near in
+    ap (λ w. test pc w x10 x11 after) (B.emitted base reg pc dst near) ∙ λ i.
+    conditional (a i) (b i) (c i) x10 x11 after

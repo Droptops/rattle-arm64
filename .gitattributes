@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.gz binary
+*.patch text eol=lf -whitespace
+*.log text eol=lf -whitespace

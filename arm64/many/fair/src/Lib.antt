@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The quantified construction does not need a generated list of worker counts.
+pub mod Observation
+pub mod Budget
+pub mod Bridge
+pub mod Cases
+pub mod Join
+pub mod Success
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from RattleArmProof.Fair use MayShow
+from RattleBehavior.Behavior use Behavior, Explanation, HangingCalls
+from RattleMachine.Machine use first_step
+use RattleManyMir.Spawns as P
+from RattleTrees.Proofs.Tree use root-node
+from std.Path use refl, ◌≡◌
+
+pub completed : (n : ℕ) → 1 ≤ n → Bridge.Witness n Observation.success
+completed zero bad = absurd (omega only bad)
+completed (suc i) _ =
+    Join.witness (suc i) Observation.success (P.after i 1) (P.build (suc i) i 1 omega)
+      (first_step (P.add (suc i) i 0) (Success.complete (suc i) i)) (Success.plain i 0)
+      (Success.bytes i 0) (Success.attempts i 0)
+
+pub declined : (n i : ℕ) → i < n → Bridge.Witness n (Observation.denied i)
+declined n i h =
+    let rest = n - suc i in
+    Join.witness n (Observation.denied i) (P.after i (suc rest))
+      (P.build n i (suc rest) (omega only h)) (P.denied n i rest) (Success.plain i rest)
+      (Success.bytes i rest) (Success.attempts i rest)
+
+pub no_page : (n : ℕ) → Bridge.Witness n Observation.refused
+no_page n =
+    Join.witness n Observation.refused (P.mapped n) (P.before_map n) (P.refused n) refl
+      (rw root-node omega) (rw root-node omega)
+
+pub witness : (n : ℕ)
+    → 1 ≤ n
+    → (result : Observation.Outcome) → Observation.admissible n result
+    → Bridge.Witness n result
+witness n _ Observation.refused _ = no_page n
+witness n _ (Observation.denied i) early = declined n i early
+witness n positive Observation.success _ = completed n positive
+
+mod _ (n : ℕ) (positive : 1 ≤ n) (result : Observation.Outcome)
+    (allowed : Observation.admissible n result) where
+  pub may_show : (level : ℕ) → MayShow (Bridge.src n) (Observation.canonical n result level)
+  may_show = Bridge.may_show n result (witness n positive result allowed)
+
+  pub explain : (hang : HangingCalls) (b : Behavior) (level : ℕ → ℕ)
+      → ((i j : ℕ) → i ≤ j → level i ≤ level j)
+      → ((t : ℕ) × Observation.stop n result ≤ level t)
+      → ((t : ℕ) → b t ≡ Observation.canonical n result (level t))
+      → Explanation (Bridge.src n) hang b
+  explain = Bridge.explain n result (witness n positive result allowed)

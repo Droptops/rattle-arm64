@@ -1,0 +1,180 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Per-instruction rights over a static RX mapping and the initial stack.
+-- Displacements are measured down from the initial SP. No other process
+-- pages, writable text, runtime mappings, new threads or I/O are accessible.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+use RattleArmProof.Loader as L
+use RattleArmProof.Machine as M
+use RattleArmProof.Process as P
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, and-eq-true_iff, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- For each data operation, (distance to first byte, count). Offset
+-- subtraction saturates, so the later width test rejects underflow.
+abbrev pub region : M.CPU → ℕ → ℕ × ℕ
+region s w =
+    let offset = w / 1024 % 4096 in
+    cond (M.matches w 0xff8003e0 0x390003e0) (s.depth - offset, 1)
+      (cond (M.matches w 0xff8003e0 0xb90003e0) (s.depth - 4 * offset, 4)
+        (cond (eqb w 0xa9bf7bfd) (s.depth + 16, 16)
+          (cond (eqb w 0xa8c17bfd) (s.depth, 16) (0, 0))))
+
+-- The only Linux transition is exit. Unknown syscall registers are rejected.
+abbrev pub sysno : M.CPU → ℕ
+sysno s = elim (get_or s.regs 8 none) [ none ↦ 0 | some v ↦ v ]
+
+abbrev pub allowed : M.CPU → ℕ → Bool
+allowed s w = cond (eqb w 0xd4000001) (eqb (sysno s) 93) true
+
+abbrev recognized : M.Step → Bool
+recognized M.fault = false
+recognized _ = true
+
+abbrev pub permitted : ℕ → M.CPU → ℕ → Bool
+permitted count s w =
+    let (distance, width) = region s w in
+    ltb s.pc count && ltb w 0x100000000 && leb s.depth 65536
+    && eqb (s.depth % 16) 0 && leb width distance && leb distance 65536 && allowed s w
+
+abbrev inspected : ℕ → M.CPU → List ℕ → Bool
+inspected _ _ [] = false
+inspected count s (w ∷ _) = permitted count s w && recognized (M.step s w)
+
+abbrev pub ready : List ℕ → M.CPU → Bool
+ready code s = inspected (length code) s (drop s.pc code)
+
+-- This evaluator is only used to produce evidence. Its invariant below
+-- applies to all reachable prefixes, independently of scheduler and time.
+abbrev pub audit : ℕ → List ℕ → M.State → Bool
+audit _ _ (M.stopped _) = true
+audit _ _ M.crashed = false
+audit zero _ (M.active _) = false
+audit (suc fuel) code (M.active s) =
+    ready code s && audit fuel code (M.tick code (M.active s))
+
+abbrev pub Checked : List ℕ → Type 0
+Checked code = audit 5000 code (M.active M.initial) ≡ true
+
+mod _ (code : List ℕ) where
+  abbrev Holds : P.State → Type 0
+  Holds P.killed = Unit
+  Holds (P.live s) = (fuel : ℕ) × (audit fuel code s ≡ true)
+
+  step_ok : (a : P.Action) (s : P.State) → Holds s → Holds (P.step code a s)
+  step_ok P.idle _ h = h
+  step_ok P.progress (P.live (M.active _)) (zero, bad) = absurd (false≢true bad)
+  step_ok P.progress (P.live (M.active s)) (suc n, ok) =
+      (n, ((and-eq-true_iff (ready code s) (audit n code (M.tick code (M.active s)))).0 ok).1)
+  step_ok P.sigkill (P.live (M.active _)) _ = tt
+  step_ok P.progress (P.live (M.stopped _)) h = h
+  step_ok P.progress (P.live M.crashed) h = h
+  step_ok P.sigkill (P.live (M.stopped _)) h = h
+  step_ok P.sigkill (P.live M.crashed) h = h
+  step_ok P.progress P.killed _ = tt
+  step_ok P.sigkill P.killed _ = tt
+
+  reached : Checked code → {s : P.State} → P.Reachable code s → Holds s
+  reached checked P.initial = (5000, checked)
+  reached checked (P.next a s path) = step_ok a s (reached checked path)
+
+  abbrev pub InSubset : P.State → Type 0
+  InSubset (P.live (M.active s)) =
+      (word : ℕ) × (tail : List ℕ) × (drop s.pc code ≡ word ∷ tail)
+      × (permitted (length code) s word ≡ true) × (recognized (M.step s word) ≡ true)
+  InSubset (P.live M.crashed) = ⊥
+  InSubset _ = Unit
+
+  fetch : (s : M.CPU) (xs : List ℕ) → drop s.pc code ≡ xs
+      → inspected (length code) s xs ≡ true → InSubset (P.live (M.active s))
+  fetch _ [] _ never = absurd (false≢true never)
+  fetch s (w ∷ tail) eq ok =
+      let (bounds, valid) = (and-eq-true_iff (permitted (length code) s w) (recognized (M.step s w))).0 ok in
+      (w, tail, eq, bounds, valid)
+
+  inside : (s : P.State) → Holds s → InSubset s
+  inside (P.live (M.active _)) (zero, never) = absurd (false≢true never)
+  inside (P.live (M.active s)) (suc n, ok) =
+      fetch s _ refl (((and-eq-true_iff (ready code s) (audit n code (M.tick code (M.active s)))).0 ok).0)
+  inside (P.live M.crashed) (_, never) = false≢true never
+  inside (P.live (M.stopped _)) _ = tt
+  inside P.killed _ = tt
+
+  pub subset : Checked code → (s : P.State) → P.Reachable code s → InSubset s
+  subset checked s path = inside s (reached checked path)
+
+-- The load segment promises exactly the file bytes. The stack guard is
+-- independent of the absolute SP and works for every valid launch.
+pub record Authorized (image : List ℕ) (l : L.Launch) (s : M.CPU) (w : ℕ) : Type 0 where
+  pub fetch_in_file : 176 + 4 * s.pc + 4 ≤ length image
+  pub sp_aligned : s.depth % 16 ≡ 0
+  pub sp_valid : l.stack_lo ≤ l.sp - s.depth
+  pub data_bottom : l.stack_lo ≤ l.sp - (region s w).0
+  pub data_top : l.sp - (region s w).0 + (region s w).1 ≤ l.sp
+  pub data_disjoint : (address : ℕ)
+      → l.sp - (region s w).0 ≤ address
+      → address < l.sp - (region s w).0 + (region s w).1
+      → L.base ≤ address → address < L.mapped_end image → ⊥
+
+mod _ (image code : List ℕ) (l : L.Launch) where
+  abbrev pub HasRights : P.State → Type 0
+  HasRights (P.live (M.active s)) =
+      (w : ℕ) × (rest : List ℕ) × (drop s.pc code ≡ w ∷ rest) × Authorized image l s w
+  HasRights (P.live M.crashed) = ⊥
+  HasRights _ = Unit
+
+  bounds : L.Loaded image code → L.Environment image l
+      → (s : M.CPU) (w : ℕ) → permitted (length code) s w ≡ true → Authorized image l s w
+  bounds loaded env s w ok =
+      let layers : s.depth ≤ 65536 = grind_qf ok in
+      let fit : (region s w).0 ≤ 65536 = grind_qf ok in
+      let narrow : (region s w).1 ≤ (region s w).0 = grind_qf ok in
+      let fetched : s.pc < length code = grind_qf ok in
+      let room = env.enough in
+      let size = loaded.exact in
+      let top = env.inside in
+      record {
+        fetch_in_file = omega;
+        sp_aligned = grind_qf ok;
+        sp_valid = omega;
+        data_bottom = omega;
+        data_top = omega;
+        data_disjoint = λ addr lo hi. env.disjoint addr omega omega;
+      }
+
+  pub authorize : L.Loaded image code → L.Environment image l
+      → (s : P.State) → InSubset code s → HasRights s
+  authorize loaded env (P.live (M.active cpu)) (w, rest, fetch_ok, ok, _) =
+      (w, rest, fetch_ok, bounds loaded env cpu w ok)
+  authorize _ _ (P.live M.crashed) never = never
+  authorize _ _ (P.live (M.stopped _)) _ = tt
+  authorize _ _ P.killed _ = tt
+
+-- New pages can only be introduced by Linux calls. This profile proves a
+-- stronger fact at every prefix: SVC only ever names exit (AArch64 #93).
+mod _ (code : List ℕ) where
+  abbrev pub OnlyExit : P.State → Type 0
+  OnlyExit (P.live (M.active s)) =
+      (tail : List ℕ) → drop s.pc code ≡ 0xd4000001 ∷ tail → sysno s ≡ 93
+  OnlyExit _ = Unit
+
+  abbrev head : List ℕ → ℕ
+  head [] = 0
+  head (w ∷ _) = w
+
+  exit_number : (s : M.CPU) (w : ℕ)
+      → permitted (length code) s w ≡ true → w ≡ 0xd4000001 → sysno s ≡ 93
+  exit_number s w ok same =
+      let hw : allowed s w ≡ true = grind_qf ok in
+      let n = ap (allowed s) (sym same) ∙ hw in
+      (eqb-eq-true_iff (sysno s) 93).0 n
+
+  pub unchanged : (s : P.State) → InSubset code s → OnlyExit s
+  unchanged (P.live (M.active s)) (w, _, fetched, perm, _) = λ tail same.
+      exit_number s w perm (ap head (sym fetched ∙ same))
+  unchanged (P.live (M.stopped _)) _ = tt
+  unchanged (P.live M.crashed) _ = tt
+  unchanged P.killed _ = tt

@@ -1,0 +1,22 @@
+{
+  "name": "RattleInterleave",
+  "mounts": {
+    "RattleLanguage": "../../../rattle/logic/semantics/language",
+    "RattleGuarantees": "../../../rattle/logic/guarantees",
+    "RattleMachine": "../../../rattle/logic/semantics/machine",
+    "RattleDenotation": "../../../rattle/logic/semantics/denotation",
+    "std": "../../../antt/lib",
+    "native": "../../../antt/lib/native",
+    "RattleBehavior": "../../../rattle/compiler/backend/refinement/behavior",
+    "RattleLinuxDescriptors": "../../../rattle/logic/linux/descriptors",
+    "RattleLinux": "../../../rattle/logic/linux/calls",
+    "RattleArmProof": "../../proof",
+    "RattleRefinement": "../../general/refinement",
+    "RattleManyMir": "../../many/mir"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

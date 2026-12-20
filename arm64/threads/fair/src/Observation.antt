@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A single anonymous mapping and one thread creation attempt. Futex
+-- synchronization is internal to the process and adds no I/O events.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleArmProof.Fair use blank
+from RattleBehavior.Behavior use Behavior, Snapshot, Status, exited, running
+from RattleBehavior.Budget use Usage, mapped_bytes, new_threads
+from std.Bool use cond
+from std.List use []
+from std.Path use ◌≡◌
+
+pub data Outcome : Type 0 where
+  refused denied success : Outcome
+
+abbrev pub value_for : ℕ → Outcome → ℕ
+value_for _ refused = 1
+value_for _ denied = 2
+value_for k success = k
+
+abbrev pub value : Outcome → ℕ
+value = value_for 42
+
+abbrev pub map_request : Usage
+map_request mapped_bytes = 4096
+map_request _ = 0
+
+abbrev pub clone_request : Usage
+clone_request new_threads = 1
+clone_request resource = map_request resource
+
+abbrev pub mapping : Outcome → Status → Snapshot
+mapping result status = record {
+  status = status;
+  trace = [];
+  ledger = record {
+    asked = map_request;
+    refused_maps = λ has_size. elim result [ refused ↦ cond (has_size 4096) 1 0 | _ ↦ 0 ];
+    refused_threads = 0;
+  };
+}
+
+-- A refused map bypasses clone. No second map is requested for the
+-- child, which uses no user stack. On refusal record exactly one attempt.
+abbrev pub cloned : Outcome → Status → Snapshot
+cloned refused status = mapping refused status
+cloned result status = record {
+  status = status;
+  trace = [];
+  ledger = record {
+    asked = clone_request;
+    refused_maps = λ _. 0;
+    refused_threads = elim result [ denied ↦ 1 | _ ↦ 0 ];
+  };
+}
+
+pub record ShapeFor (k : ℕ) (b : Behavior) (result : Outcome) : Type 0 where
+  pub mapped : ℕ
+  pub spawned : ℕ
+  pub until : ℕ
+  pub ordered : mapped ≤ spawned
+  pub later : spawned ≤ until
+  pub before : (t : ℕ) → t < mapped → b t ≡ blank running
+  pub during : (t : ℕ) → mapped ≤ t → t < spawned → b t ≡ mapping result running
+  pub after_spawn : (t : ℕ) → spawned ≤ t → t < until → b t ≡ cloned result running
+  pub after : (t : ℕ) → until ≤ t → b t ≡ cloned result (exited (value_for k result))
+
+abbrev pub Shape : Behavior → Outcome → Type 0
+Shape = ShapeFor 42

@@ -1,0 +1,144 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Interleaving semantics at shared-access, syscall, and loop boundaries.
+-- All children have identical code and the old LDADDAL value is dead.
+-- Workers at the same boundary are represented by their multiplicity.
+from Prim.Native.Nat use ℕ, suc, zero
+use RattleManyFair.Observation as O
+from RattleArmProof.Fair use blank
+use RattleBehavior.Behavior as B
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+
+pub data Reader : Type 0 where
+  load compare parked : Reader
+
+pub data PC : Type 0 where
+  entry fork : PC
+  poll : Reader → PC
+  finish stopped : ℕ → PC
+
+pub record Pool : Type 0 where
+  pub made : ℕ
+  pub word : ℕ
+  pub wakes : ℕ
+  pub retired : ℕ
+  pub seen : ℕ
+
+pub record State : Type 0 where
+  pub pc : PC
+  pub calls : ℕ
+  pub pool : Pool
+
+abbrev pub empty : Pool
+empty = record { made = 0; word = 0; wakes = 0; retired = 0; seen = 0 }
+
+abbrev pub initial : State
+initial = record { pc = entry; calls = 0; pool = empty }
+
+abbrev pub at : PC → ℕ → Pool → State
+at pc calls pool = record { pc = pc; calls = calls; pool = pool }
+
+pub data Agent : Type 0 where
+  parent add wake retire publish : Agent
+
+pub data Action : Type 0 where
+  issue : Agent → Action
+  interrupt idle kill : Action
+
+abbrev pub grants : ℕ → O.Outcome → ℕ
+grants _ O.refused = 0
+grants _ (O.denied i) = i
+grants n O.success = n
+
+abbrev pub after_map : O.Outcome → PC
+after_map O.refused = finish 1
+after_map _ = fork
+
+abbrev pub unblock : PC → PC
+unblock (poll parked) = poll load
+unblock pc = pc
+
+abbrev pub grow : Pool → Pool
+grow p = record p { made = suc p.made }
+
+abbrev pub inc : Pool → Pool
+inc p = record p { word = suc p.word }
+
+abbrev pub signal : Pool → Pool
+signal p = record p { wakes = suc p.wakes }
+
+abbrev pub leave : Pool → Pool
+leave p = record p { retired = suc p.retired }
+
+abbrev pub propagate : Pool → Pool
+propagate p = record p { seen = suc p.seen }
+
+abbrev pub nonzero : ℕ → Bool
+nonzero zero = false
+nonzero (suc _) = true
+
+-- In the supported 32-bit range no decrement or increment wraps.
+-- W7 after c successful clones represents n - c. Only CBNZ observes it.
+abbrev pub control : ℕ → O.Outcome → PC → ℕ → Pool → State
+control _ result entry _ _ = at (after_map result) 0 empty
+control n result fork j p =
+    cond (ltb p.made (grants n result))
+      (at (cond (ltb (suc p.made) n) fork (poll load)) (suc j) (grow p))
+      (at (finish 2) (suc j) p)
+control _ _ (poll load) j p =
+    at (cond (nonzero p.seen) (finish 42) (poll compare)) j p
+control _ _ (poll compare) j p =
+    at (cond (nonzero p.word) (poll load) (poll parked)) j p
+control _ _ (finish rc) j p = at (stopped rc) j p
+control _ _ pc j p = at pc j p
+
+-- Coherence is total on the one word. A load can lag behind any number
+-- of additions. WAKE and the kernel comparison do not advance seen.
+abbrev pub active_step : ℕ → O.Outcome → PC → ℕ → Pool → Action → State
+active_step n result pc j p (issue parent) = control n result pc j p
+active_step _ _ pc j p (issue add) =
+    at pc j (cond (ltb p.word p.made) (inc p) p)
+active_step _ _ pc j p (issue wake) =
+    cond (ltb p.wakes p.word) (at (unblock pc) j (signal p)) (at pc j p)
+active_step _ _ pc j p (issue retire) =
+    at pc j (cond (ltb p.retired p.wakes) (leave p) p)
+active_step _ _ pc j p (issue publish) =
+    at pc j (cond (ltb p.seen p.word) (propagate p) p)
+active_step _ _ pc j p interrupt = at (unblock pc) j p
+active_step _ _ pc j p _ = at pc j p
+
+abbrev pub move : ℕ → O.Outcome → PC → ℕ → Pool → Action → State
+move _ _ (stopped rc) j p _ = at (stopped rc) j p
+move n result pc j p a = active_step n result pc j p a
+
+abbrev pub step : ℕ → O.Outcome → State → Action → State
+step n result s = move n result s.pc s.calls s.pool
+
+abbrev pub stage : PC → ℕ → ℕ
+stage entry _ = 0
+stage (stopped _) j = suc (suc j)
+stage _ j = suc j
+
+abbrev pub level : State → ℕ
+level s = stage s.pc s.calls
+
+abbrev pub view : O.Outcome → PC → ℕ → B.Snapshot
+view _ entry _ = blank B.running
+view result (stopped rc) j = O.snapshot result j (B.exited rc)
+view result _ j = O.snapshot result j B.running
+
+abbrev pub observe : O.Outcome → State → B.Snapshot
+observe result s = view result s.pc s.calls
+
+abbrev pub live : PC → Bool
+live (stopped _) = false
+live _ = true
+
+abbrev pub can : PC → Pool → Agent → Bool
+can (stopped _) _ _ = false
+can (poll parked) _ parent = false
+can _ _ parent = true
+can _ p add = ltb p.word p.made
+can _ p wake = ltb p.wakes p.word
+can _ p retire = ltb p.retired p.wakes
+can _ p publish = ltb p.seen p.word

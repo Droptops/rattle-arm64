@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Extract exact host facts. An unavailable or incorrectly shaped row cannot
+-- satisfy the requested signatures by reducing to the optional empty fact.
+mod Coverage {𝓁} where
+from RattleArmLinuxHost.Host {𝓁} use linux_host
+from RattleArmLinuxHost.Proofs {𝓁} use derived_shapes, known_linux
+from RattleDescriptions.Linking.HostFacts {𝓁} use HasSystemCall
+from RattleLanguage.Limits use CompilationConfig
+from RattleLinux.Proofs use call_table
+from RattleLinux.SystemCalls use Entry, allowed
+from RattleSpecs.SystemCalls use fills_bytes, returns_count, sends_bytes, takes_u32
+from RattleStatements.Linking.Programs {𝓁} use HostFact
+from native.List use get_or, length
+from std.List use [], map, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev no_fact : (limits : CompilationConfig) → HostFact (linux_host limits)
+no_fact _ = record { id = 0; Holds = λ _. Unit {0}; proof = tt }
+
+pub read : (limits : CompilationConfig)
+    → HasSystemCall "read" (returns_count [ takes_u32, fills_bytes ]) (linux_host limits)
+unfolding call_table
+read limits = (get_or (known_linux limits).facts 7 (no_fact limits)).proof
+
+pub write : (limits : CompilationConfig)
+    → HasSystemCall "write" (returns_count [ takes_u32, sends_bytes ]) (linux_host limits)
+unfolding call_table
+write limits = (get_or (known_linux limits).facts 8 (no_fact limits)).proof
+
+pub coverage : map (λ it. it.0) derived_shapes ≡ map (λ (it : Entry). it.0) allowed
+unfolding call_table
+coverage = refl
+
+pub count : length derived_shapes ≡ 301
+unfolding call_table
+count = refl

@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Specialize the general simulation rule to the counted-worker family.
+-- The loader, instruction, and rights arguments follow ManyArm.Certificate.
+-- No import or delegation to that certificate's compilation theorem.
+use A64Threads.Platform as Host
+use A64Threads.Ready as V
+use HeapArm.Platform as H
+use ManyArm.Dispatch as D
+use ManyArm.Image as E
+use ManyArm.Observation as Obs
+use ManyArm.Platform as P
+use ManyArm.Ready as T
+use ManyArm.Schedule as S
+use ManyBlocks as A
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+use RattleArmProof.Backend as B
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+use RattleBehavior.Behavior as R
+from RattleLinuxDescriptors.Table use IsRunFrom
+from RattleManyFair use witness
+from RattleManyFair.Bridge use src
+use RattleManyFair.Observation as O
+use RattleManyMir as Mir
+use RattleRefinement.Rule as Rule
+use RattleRefinement.Workers as W
+from std.Bool use true
+from std.List use List, []
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (n : ℕ) (pos : 0 < n) (small : n < 4294967296) where
+  abbrev image : List ℕ
+  image = E.emit n
+
+  abbrev loaded : ELF.Loaded image (A.code n)
+  loaded = E.loaded n small
+
+  mod _ (h : Host.Host) (l : ELF.Launch) (hang : R.HangingCalls) (a : P.Policy) where
+    abbrev first : P.Task
+    first = P.begin h image (A.code n) l
+
+    abbrev o : O.Outcome
+    o = P.answer n a image l
+
+    abbrev allowed : O.admissible n o
+    allowed = P.legal n (H.granted (a.mapping image l)) a.capacity
+
+    runs :
+        ELF.valid image l ≡ true
+        → Rule.Simulation P.platform (src n) hang first (P.machine h hang first a)
+    runs valid = record {
+      defined = (A.checked n pos small, refl, λ r. S.holds n o r pos allowed,
+          λ r t.
+            D.every n (A.checked n pos small) o (S.state n o r t) (S.holds n o r pos allowed t)
+              (Obs.known n pos o allowed r t).width);
+      subset =
+          λ _ (r, t, same). subst P.subset (sym same) (refl, Obs.bounds n pos o allowed r small t);
+      rights = λ _ (r, t, same). subst (P.rights o) (sym same) (loaded,
+          ELF.environment image l valid, P.room n a image l,
+          (Obs.known n pos o allowed r t).allocated);
+      waits = λ r. Obs.waited n pos o allowed r;
+      descriptors = λ _ (r, t, same).
+          subst (λ task. IsRunFrom h.loader.inherited task.snapshot.trace) (sym same)
+            (Obs.tables n pos o allowed r t h.loader.inherited);
+      cover = λ _ path. path;
+      diagram = W.diagram n o (witness n pos o allowed) pos allowed;
+      progress = λ r. W.progress n o (witness n pos o allowed) pos allowed r hang;
+    }
+
+    all_starts : (t : P.Task)
+        → P.start h hang image l t
+        → Rule.Simulation P.platform (src n) hang t (P.machine h hang t a)
+    all_starts t (ws, begun, same) =
+        let (valid, exact) = loaded.only l ws begun in
+        subst (λ root. Rule.Simulation P.platform (src n) hang root (P.machine h hang root a))
+          (sym (same ∙ ap (λ actual. P.begin h image actual l) exact)) (runs valid)
+
+  pub obligations : Rule.Obligations P.platform L.defaults (Mir.program_at n) 2 image
+  obligations = record {
+    linux = (refl, refl);
+    entry = (Mir.parent n, refl, (refl, refl, refl));
+    load = λ l valid. (A.code n, loaded.loads l valid);
+    permissions = (loaded.no_writable_code, loaded.stack_permissions, loaded.no_interpreter);
+    size = 0;
+    locals = ([], tt, omega);
+    simulate = λ h l hang t _ _ s a. all_starts h l hang a t s;
+  }
+
+  pub compiled : B.IsCompiledFrom P.platform L.defaults (Mir.program_at n) 2 (E.emit n)
+  compiled = Rule.compiled P.platform L.defaults (Mir.program_at n) 2 image obligations
+
+pub two_writers : B.IsCompiledFrom P.platform L.defaults (Mir.program_at 2) 2 (E.emit 2)
+two_writers = compiled 2 omega omega
+
+-- Exercise the quantified theorem with a valid host, ELF launch, allocator
+-- and concrete fair schedule for every admissible outcome. Read only the
+-- schedule, policy, and host definitions from the earlier examples.
+mod _ (n : ℕ) (o : O.Outcome) (hang : R.HangingCalls) where
+  abbrev pub system : B.Execution P.Task
+  system = P.machine V.host hang (T.initial n) (T.policy n o)
+
+  abbrev pub result : O.Outcome
+  result = P.answer n (T.policy n o) (E.emit n) ELF.example
+
+  pub record Realized : Type 0 where
+    pub same : result ≡ o
+    pub loaded : ELF.valid (E.emit n) ELF.example ≡ true
+    pub host : Host.available (src n) V.host ELF.example
+    pub start : P.start V.host hang (E.emit n) ELF.example (T.initial n)
+    pub safe : R.IsSafe (src n)
+    pub scheduled : system.Fair T.cycle
+    pub survives : system.NeverKilled T.cycle
+    pub prefix : (t : ℕ) → B.MayShow (src n) (system.state T.cycle t).snapshot
+    pub allowed : R.Allows (src n) hang λ t. (system.state T.cycle t).snapshot
+    pub stable : (u : ℕ) × ((t : ℕ) → u ≤ t → (system.state T.cycle t).snapshot ≡ O.final n o)
+
+  pub realize : 0 < n → n < 4294967296 → O.admissible n o → Realized
+  realize pos small legal =
+      let host : Host.available (src n) V.host ELF.example =
+        ((refl, refl, refl), refl, refl, refl) in
+      let first : P.start V.host hang (E.emit n) ELF.example (T.initial n) =
+        (A.code n, (E.loaded n small).loads ELF.example refl, refl) in
+      let runs =
+        (compiled n pos small).is_executable.runs V.host ELF.example hang (T.initial n)
+          (Mir.safe_at n) host first (T.policy n o) in
+      let eq = T.realized n o legal in
+      record {
+        same = eq;
+        loaded = refl;
+        host = host;
+        start = first;
+        safe = Mir.safe_at n;
+        scheduled = T.fair n result;
+        survives = T.alive n result;
+        prefix = λ t. runs.is_explained (system.state T.cycle t) (T.cycle, t, refl);
+        allowed = runs.is_allowed T.cycle (T.fair n result) (T.alive n result);
+        stable =
+            subst
+              (λ outcome.
+                (u : ℕ) × ((t : ℕ) → u ≤ t → Obs.behavior n outcome T.cycle t ≡ O.final n o))
+              (sym eq) (Obs.terminal n pos o legal T.cycle (T.fair n o) (T.alive n o));
+      }

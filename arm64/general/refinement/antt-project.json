@@ -1,0 +1,26 @@
+{
+  "name": "RattleRefinement",
+  "mounts": {
+    "RattleLanguage": "../../../rattle/logic/semantics/language",
+    "RattleGuarantees": "../../../rattle/logic/guarantees",
+    "RattleMachine": "../../../rattle/logic/semantics/machine",
+    "RattleDenotation": "../../../rattle/logic/semantics/denotation",
+    "std": "../../../antt/lib",
+    "native": "../../../antt/lib/native",
+    "RattleBehavior": "../../../rattle/compiler/backend/refinement/behavior",
+    "RattleLinuxDescriptors": "../../../rattle/logic/linux/descriptors",
+    "RattleLinux": "../../../rattle/logic/linux/calls",
+    "RattleArmProof": "../../proof",
+    "RattleManyFair": "../../many/fair",
+    "RattleManyMir": "../../many/mir",
+    "ManyArm": "../../many/isa",
+    "ManyBlocks": "../../many/blocks",
+    "HeapArm": "../../linux/heap",
+    "A64Threads": "../../threads/isa"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

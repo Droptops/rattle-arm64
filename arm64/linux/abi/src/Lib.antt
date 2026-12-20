@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A symbolic decoder for leaf Linux syscall stubs only. All six argument
+-- registers are independent unknowns on entry. A successful decode records
+-- exactly which bits reach SVC, requires X8 to be set and RET to follow.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌^◌
+from Prim.Native.String use String
+from RattleCallTable.Abi.Sysno use Sysno
+from RattleLinux.Proofs use all_rows
+from RattleLinux.Row use Row, narrow_bits
+from native.Bool use eqb, ltb
+from native.List use length, set, get_or
+from std.Bool use cond, true, false, ◌&&◌
+from std.List use List, map, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+pub data Arg : Type 0 where
+  full low : ℕ → Arg
+  cleared : Arg
+
+abbrev low_half : Arg → Arg
+low_half (full i) = low i
+low_half other = other
+
+abbrev pub Trap : Type 0
+Trap = ℕ × List Arg
+
+abbrev regs : List ℕ
+regs = [ 0, 1, 2, 3, 4, 5 ]
+
+-- Accept only ORR Wi,WZR,Wi or ORR Xi,XZR,XZR in the prefix.
+-- The last three words must be MOVZ X8,#imm16, SVC #0, RET X30.
+abbrev pub run : List Arg → List ℕ → Option Trap
+run xs [ w, svc, ret ] =
+    let n = w / 32 % 65536 in
+    cond (eqb w (0xd2800008 + n * 32) && eqb svc 0xd4000001 && eqb ret 0xd65f03c0)
+        (some (n, xs)) none
+run xs (w ∷ rest) =
+    let i = w % 32 in
+    elim (ltb i 6) [
+      | false ↦ none
+      | true ↦ elim (eqb w (0x2a0003e0 + 65537 * i)) [
+          | true ↦ run (set xs i (low_half (get_or xs i cleared))) rest
+          | false ↦ elim (eqb w (0xaa1f03e0 + i)) [
+              | true ↦ run (set xs i cleared) rest
+              | false ↦ none
+            ]
+        ]
+    ]
+run _ [] = none
+
+abbrev pub decode : List ℕ → Option Trap
+decode = run (map full regs)
+
+abbrev pub Signature : Type 0
+Signature = String × Sysno × ℕ × ℕ
+
+abbrev pub signature : Row → Signature
+signature r = (r.name, r.call, length r.params, narrow_bits r.params)
+
+-- exit_group has one status argument. Its source has width u8 and no
+-- extra u32 clearing bit. The kernel terminates instead of returning.
+abbrev pub linux : List Signature
+linux = map signature all_rows ++ [ ("exit_group", Sysno.exit_group, 1, 0) ]
+
+abbrev pub args : ℕ → ℕ → List Arg
+args arity mask = map (λ i. cond (ltb i arity)
+    (cond (eqb (mask / (2 ^ i) % 2) 1) (low i) (full i)) cleared) regs
+
+abbrev pub promises : (Sysno → Option ℕ) → List Signature → List (String × Trap)
+promises _ [] = []
+promises nr ((name, call, arity, mask) ∷ rest) = elim (nr call) [
+  | none ↦ promises nr rest
+  | some n ↦ (name, (n, args arity mask)) ∷ promises nr rest
+]
+
+pub write_example :
+    decode [ 0x2a0003e0, 0xaa1f03e3, 0xaa1f03e4, 0xaa1f03e5, 0xd2800808, 0xd4000001, 0xd65f03c0 ]
+      ≡ some (64, [ low 0, full 1, full 2, cleared, cleared, cleared ])
+write_example = refl
+
+pub rejects_wrong_svc : decode [ 0xd2800808, 0xd4000021, 0xd65f03c0 ] ≡ none
+rejects_wrong_svc = refl

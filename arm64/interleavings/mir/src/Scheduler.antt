@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Nat use add-suc, add-zero, le_dest
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record System (X : Type 0) : Type 1 where
+  pub Step : X → X → Type 0
+  pub Agent : Type 0
+  pub enabled : X → Agent → Bool
+  pub grants : {x y : X} → Step x y → Agent → Bool
+  pub killed : X → Bool
+
+pub data Demand : Type 0 where
+  thread : ℕ → Demand
+  visibility : ℕ → Demand
+
+pub record Run {X : Type 0} (s : System X) (first : X) : Type 0 where
+  pub state : ℕ → X
+  pub starts : state 0 ≡ first
+  pub step : (t : ℕ) → s.Step (state t) (state (suc t))
+
+pub record Policy {X : Type 0} (s : System X) : Type 0 where
+  pub focus : X → Demand → s.Agent
+  pub rank : X → Demand → ℕ
+  pub served : {x y : X} → s.Step x y → ℕ → Bool
+  pub clear : X → ℕ → Bool
+
+mod _ {X : Type 0} {s : System X} (p : Policy s) where
+  abbrev pub event : {x y : X} → s.Step x y → Demand → Bool
+  event e (thread id) = p.served e id
+  event {x} e (visibility k) = p.clear x k
+
+  pub record Law : Type 0 where
+    pub sticky : {x y : X} → s.Step x y → (k : ℕ) → p.clear x k ≡ true → p.clear y k ≡ true
+    pub respond : {x y : X} (e : s.Step x y) (d : Demand)
+        → s.killed x ≡ false
+        → (event e d ≡ true)
+          ⊎ ((s.enabled x (p.focus x d) ≡ true)
+              × ((p.rank y d < p.rank x d)
+                  ⊎ ((p.rank y d ≤ p.rank x d)
+                      × (p.focus x d ≡ p.focus y d)
+                      × (s.grants e (p.focus x d) ≡ true → ⊥))))
+
+mod _ {X : Type 0} {s : System X} {first : X} (r : Run s first) where
+  pub data Eventually (a : s.Agent) : ℕ → Type 0 where
+    disabled : (t : ℕ) → s.enabled (r.state t) a ≡ false → Eventually a t
+    granted : (t : ℕ) → s.grants (r.step t) a ≡ true → Eventually a t
+    killed : (t : ℕ) → s.killed (r.state t) ≡ true → Eventually a t
+    later : (t : ℕ) → Eventually a (suc t) → Eventually a t
+
+  abbrev pub Fair : Type 0
+  Fair = (a : s.Agent) (t : ℕ) → Eventually a t
+
+  abbrev pub Alive : Type 0
+  Alive = (t : ℕ) → s.killed (r.state t) ≡ false
+
+  mod _ (p : Policy s) (law : Law p) where
+    forward : (k i m : ℕ) → p.clear (r.state i) k ≡ true → p.clear (r.state (i + m)) k ≡ true
+    forward k i zero h = subst (λ t. p.clear (r.state t) k ≡ true) (sym (add-zero i)) h
+    forward k i (suc m) h =
+        subst (λ t. p.clear (r.state t) k ≡ true) (sym (add-suc i m))
+          (law.sticky (r.step (i + m)) k (forward k i m h))
+
+    pub persistent :
+        (k i j : ℕ) → i ≤ j → p.clear (r.state i) k ≡ true → p.clear (r.state j) k ≡ true
+    persistent k i j le h =
+        let (m, eq) = le_dest le in subst (λ t. p.clear (r.state t) k ≡ true) eq (forward k i m h)
+
+    mod _ (alive : Alive) (d : Demand) where
+      abbrev rank : ℕ → ℕ
+      rank t = p.rank (r.state t) d
+
+      abbrev Found : ℕ → Type 0
+      Found t = (u : ℕ) × (t ≤ u) × event p (r.step u) d ≡ true
+
+      abbrev Progress : ℕ → Type 0
+      Progress t = Found t ⊎ ((u : ℕ) × (t ≤ u) × rank u < rank t)
+
+      descend : {a : s.Agent} {t : ℕ} → Eventually a t → a ≡ p.focus (r.state t) d → Progress t
+      descend (disabled t off) same = elim (law.respond (r.step t) d (alive t)) [
+        | inl done ↦ inl (t, omega, done)
+        | inr more ↦ absurd (false≢true (sym off ∙ ap (s.enabled (r.state t)) same ∙ more.0))
+      ]
+      descend (killed t dead) _ = absurd (false≢true (sym (alive t) ∙ dead))
+      descend (granted t turn) same = elim (law.respond (r.step t) d (alive t)) [
+        | inl done ↦ inl (t, omega, done)
+        | inr more ↦ elim more.1 [
+          | inl down ↦ inr (suc t, omega, down)
+          | inr held ↦ absurd (held.2 (sym (ap (s.grants (r.step t)) same) ∙ turn))
+        ]
+      ]
+      descend (later t rest) same = elim (law.respond (r.step t) d (alive t)) [
+        | inl done ↦ inl (t, omega, done)
+        | inr more ↦ elim more.1 [
+          | inl down ↦ inr (suc t, omega, down)
+          | inr held ↦ elim (descend rest (same ∙ held.1)) [
+            | inl done ↦ inl (done.0, omega only done.1, done.2)
+            | inr down ↦ inr (down.0, omega only down.1, omega only (held.0, down.2))
+          ]
+        ]
+      ]
+
+      mod _ (fair : Fair) where
+        progress : (t : ℕ) → Progress t
+        progress t = descend (fair (p.focus (r.state t) d) t) refl
+
+        terminate : (bound t : ℕ) → rank t ≤ bound → Found t
+        terminate zero t le = elim (progress t) [
+          | inl done ↦ done
+          | inr down ↦ absurd (omega only (down.2, le))
+        ]
+        terminate (suc m) t le = elim (progress t) [
+          | inl done ↦ done
+          | inr down ↦
+              let found = terminate m down.0 (omega only (down.2, le)) in
+              (found.0, omega only (found.1, down.1), found.2)
+        ]
+
+        pub eventually : (t : ℕ) → (u : ℕ) × (t ≤ u) × event p (r.step u) d ≡ true
+        eventually t = terminate (rank t) t omega

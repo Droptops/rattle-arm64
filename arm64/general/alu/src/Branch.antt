@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Decode the signed imm19 at the branch itself, in words from the PC.
+use ArmTranslation.Dispatch as D
+use ArmTranslation.Layout as A
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use leb, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, and-eq-true_iff, cond, false, true, ◌&&◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Near : ℕ → ℕ → Type 0
+Near pc dst = (dst < pc + 0x40000) × (pc ≤ dst + 0x40000) × (dst < A.invalid)
+
+abbrev pub encode : ℕ → ℕ → ℕ → ℕ → ℕ
+encode base cc pc dst = base * 0x1000000 + cc + 32 * ((dst + 0x80000 - pc) % 0x80000)
+
+pub emitted : (base cc pc dst : ℕ)
+    → Near pc dst
+    → A.near (base * 0x1000000 + cc) pc dst ≡ encode base cc pc dst
+emitted base cc pc dst (hi, lo, ok) =
+    ap (λ b. cond b (encode base cc pc dst) A.invalid)
+      λ i.
+        (ltb-eq-true_iff _ _).1 hi i && (leb-eq-true_iff _ _).1 lo i && (ltb-eq-true_iff _ _).1 ok i
+
+pub decoded : (base cc pc dst : ℕ)
+    → cc < 16
+    → Near pc dst
+    → (encode base cc pc dst / 0x1000000 ≡ base)
+      × (encode base cc pc dst % 32 ≡ cc)
+      × (D.target pc (encode base cc pc dst) ≡ dst)
+decoded base cc pc dst small (hi, lo, ok) = (omega only small, omega only small,
+    proof (ltb (encode base cc pc dst / 32 % 0x80000) 0x40000) refl)
+  where
+    d : ℕ
+    d = encode base cc pc dst / 32 % 0x80000
+
+    proof : (b : Bool)
+        → ltb d 0x40000 ≡ b
+        → cond b (pc + d) (cond (leb (0x80000 - d) pc) (pc - (0x80000 - d)) A.invalid) ≡ dst
+    proof true ahead = omega only (small, hi, lo, (ltb-eq-true_iff _ _).0 ahead)
+    proof false backward =
+        let big = (ltb-eq-false_iff _ _).0 backward in
+        ap (λ b. cond b (pc - (0x80000 - d)) A.invalid)
+          ((leb-eq-true_iff _ _).1 (omega only (small, hi, lo, big)))
+        ∙ (omega only (small, hi, lo, big))
+
+-- A valid 32-bit emitted branch cannot be the invalid relocation marker.
+pub legal : (bits pc dst : ℕ) → A.near bits pc dst < A.invalid → Near pc dst
+legal bits pc dst = prove ok refl
+  where
+    ok : Bool
+    ok = ltb dst (pc + 0x40000) && leb pc (dst + 0x40000) && ltb dst A.invalid
+
+    prove : (b : Bool)
+        → ok ≡ b
+        → cond b (bits + 32 * ((dst + 0x80000 - pc) % 0x80000)) A.invalid < A.invalid
+        → Near pc dst
+    prove false _ bad = absurd (omega only bad)
+    prove true h _ =
+        let (p, q) = (and-eq-true_iff _ _).0 h in
+        let (x, y) = (and-eq-true_iff _ _).0 p in
+        ((ltb-eq-true_iff _ _).0 x, (leb-eq-true_iff _ _).0 y, (ltb-eq-true_iff _ _).0 q)

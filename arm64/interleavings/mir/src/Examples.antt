@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Non-vacuity via actual unbounded multithreaded MIR schedules.
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from RattleArmProof.Linux use defaults
+use RattleBehavior.Behavior as R
+from RattleDenotation.Platform use Event, calls_in, map_refused, spawn_refused
+use RattleInterleave.Replay as P
+use RattleMachine.Machine as M
+use RattleManyMir as W
+use RattleRefinement.Rule as V
+from std.List use List, [], ◌∷◌
+
+abbrev pub source : ℕ → R.Source
+source n = V.source defaults (W.program_at n) 2
+
+mod _ (hang : R.HangingCalls) (n : ℕ) where
+  abbrev pub Hit : ℕ → List Event → Type 0
+  Hit status trace =
+      P.Realized (source n) hang (M.returned (W.a_byte status)) trace
+        (R.exited status, calls_in trace, R.has_returned)
+
+  pub witness : (status : ℕ) (trace : List Event)
+      → M.MayEnd (W.program_at n) (source n).main (M.returned (W.a_byte status)) trace
+      → Hit status trace
+  witness status trace path =
+      P.realize (source n) hang (M.returned (W.a_byte status)) trace
+        (R.exited status, calls_in trace, R.has_returned) suc path.0 path.1 path.2
+
+  pub success : 0 < n → Hit 42 []
+  success pos = witness 42 [] (W.success n pos)
+
+  pub refused : Hit 1 [ map_refused 4096 ]
+  refused = witness 1 [ map_refused 4096 ] (W.map_refusal n)
+
+  pub denied : (i : ℕ) → i < n → Hit 2 [ spawn_refused 0 ]
+  denied i lt = witness 2 [ spawn_refused 0 ] (W.spawn_refusal n i lt)
+
+pub competing : (hang : R.HangingCalls) → Hit hang 2 42 []
+competing hang = witness hang 2 42 [] W.competing
+
+pub early : (hang : R.HangingCalls) → Hit hang 2 2 [ spawn_refused 0 ]
+early hang = witness hang 2 2 [ spawn_refused 0 ] W.early
+
+pub retry : (hang : R.HangingCalls) → Hit hang 2 42 []
+retry hang = witness hang 2 42 [] W.retry

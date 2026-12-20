@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One target run. No restrictions on MIR syntax, thread count, outcomes
+-- or the operations performed inside a window.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use Usage, usage, usage_after
+from RattleLanguage.Options use all
+use RattleMachine.Fairness as F
+from RattleMachine.History use Message
+from RattleMachine.Machine use State, Step, trace_of
+from RattleMachine.Thread use Thread
+use RattleRefinement.Clock as C
+from native.Bool use leb
+from std.Bool use Bool, false, true
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Matches : R.Source → State → Usage → R.Snapshot → Type 0
+Matches src state used seen =
+    R.Shows state seen.status seen.trace
+    × R.MayAsk src.config state used seen.ledger.asked
+    × ((has_size : ℕ → Bool)
+        → R.refusals_in has_size (λ _. false) (trace_of state) ≤ seen.ledger.refused_maps has_size)
+    × ((most : ℕ)
+        → R.refusals_in (R.at_most most) (R.takes_at_most src.config most) (trace_of state)
+          ≤ seen.ledger.refused_maps (R.at_most most) + seen.ledger.refused_threads)
+
+-- Width counts the interior microsteps. Slot width is the edge joining
+-- the window to the next target observation, typically an MIR pause.
+pub record Diagram (src : R.Source) (output : R.Behavior) : Type 0 where
+  pub width : ℕ → ℕ
+  pub state : C.Point → State
+  pub used : C.Point → Usage
+  pub starts : R.StartsIn src (state (C.at 0 0))
+  pub free : used (C.at 0 0) ≡ λ _. 0
+  pub edge : (p : C.Point) → C.fits width p → Step src.program (state p) (state (C.next width p))
+  pub charge : (p : C.Point) (valid : C.fits width p)
+      → used (C.next width p) ≡ usage_after src.config (F.mover (edge p valid)) (used p)
+  pub boundary : (t : ℕ) → Matches src (state (C.at t 0)) (used (C.at t 0)) (output t)
+
+mod _ {src : R.Source} {output : R.Behavior} (d : Diagram src output) where
+  abbrev pub serves : R.HangingCalls → ℕ → C.Point → Type 0
+  serves hang id p =
+      (valid : C.fits d.width p)
+      → F.is_runnable (F.in_calls hang) (d.state p) id ≡ true
+      → (thread : Thread) × F.mover (d.edge p valid) ≡ some (id, thread)
+
+  abbrev pub fresh : ℕ → C.Point → Type 0
+  fresh cutoff p =
+      (valid : C.fits d.width p)
+      → all (λ (write : Message). leb cutoff write.access) (F.missed_writes (d.edge p valid)) ≡ true
+
+  -- These obligations concern local edges in target windows. In particular
+  -- the write obligation ranges over *every* cutoff, independently of how
+  -- many accesses were made or how many MIR steps fit in each window.
+  pub record Progress (hang : R.HangingCalls) : Type 0 where
+    pub threads : (id t : ℕ) → (p : C.Point) × (t ≤ p.tick) × C.fits d.width p × serves hang id p
+    pub writes : (cutoff : ℕ) → (t : ℕ) × ((p : C.Point) → t ≤ p.tick → fresh cutoff p)
+
+  abbrev pub run : F.Run src.program
+  run = record {
+    state = λ i. d.state (C.cursor d.width i);
+    step = λ i. d.edge (C.cursor d.width i) (C.bounded d.width i);
+  }
+
+  pub paid : (i : ℕ) → d.used (C.cursor d.width i) ≡ usage src.config run i
+  paid zero = d.free
+  paid (suc i) =
+      d.charge (C.cursor d.width i) (C.bounded d.width i)
+      ∙ ap (usage_after src.config (F.mover (run.step i))) (paid i)
+
+  pub at_time : (t : ℕ) → R.Explains src run (C.stamp d.width t) (output t)
+  at_time t =
+      let index = C.stamp d.width t in
+      let local =
+        subst (λ p. Matches src (d.state p) (d.used p) (output t)) (sym (C.starts d.width t))
+          (d.boundary t) in
+      subst (λ u. Matches src (run.state index) u (output t)) (paid index) local
+
+  pub prefix : (t : ℕ) → B.MayShow src (output t)
+  prefix t = ∣ (run, C.stamp d.width t, d.starts, at_time t) ∣₁
+
+  mod _ (hang : R.HangingCalls) (live : Progress hang) where
+    pub fair : F.IsFair (F.in_calls hang) run
+    fair = record {
+      to_threads = λ id now.
+          let (p, later, fits, turn) = live.threads id now in
+          let i = C.stamp d.width p.tick + p.slot in
+          (i, omega only (later, C.cofinal d.width p.tick),
+            subst (serves hang id) (sym (C.hit d.width p fits)) turn (C.bounded d.width i));
+      to_writes = λ now.
+          let (t, clear) = live.writes (F.access_count (run.state now)) in
+          (C.stamp d.width t,
+            λ i late.
+              clear (C.cursor d.width i)
+                (omega only (C.monotone d.width (C.stamp d.width t) i late,
+                  ap (λ p. p.tick) (C.starts d.width t)))
+                (C.bounded d.width i));
+    }
+
+    pub explain : R.Explanation src hang output
+    explain = record {
+      run = run;
+      starts = d.starts;
+      is_fair = fair;
+      clock = C.stamp d.width;
+      never_goes_back = C.grows d.width;
+      never_stops = λ target. (target, C.cofinal d.width target);
+      explains = at_time;
+    }
+
+    pub allows : R.Allows src hang output
+    allows = ∣ explain ∣₁

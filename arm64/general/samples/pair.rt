@@ -1,0 +1,23 @@
+fn worker_3(p: u64) -> u64 {
+    rt_atomic_store(p, 8, 19);
+    rt_atomic_store(p + 8, 8, 1);
+    7
+}
+fn worker_9(p: u64) -> u64 {
+    while rt_atomic_load(p + 8, 8) == 0 {
+        rt_fence();
+    }
+    rt_atomic_load(p, 8) + 16
+}
+fn main() -> u8 {
+    let p = rt_alloc(16, 8);
+    if p == 0 { return 1; }
+    let a = rt_spawn(3, p);
+    if a == 0 { rt_free(p); return 2; }
+    let b = rt_spawn(9, p);
+    let x = rt_join(a);
+    if b == 0 { rt_free(p); return 3; }
+    let y = rt_join(b);
+    rt_free(p);
+    (x + y) as u8
+}

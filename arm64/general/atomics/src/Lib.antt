@@ -1,0 +1,336 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Linked ARM64 atomic payload sites. Addresses in the ELF are in bytes.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, eqb-eq-true_iff
+from native.List use get_or
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, sym, ap, subst, ◌∙◌, ◌≡◌
+use GeneralMemory as M
+use GeneralMemory.Relations as A
+use GeneralMemory.Order as O
+
+pub data Kind : Type 0 where
+  initial invalid load store cas add : Kind
+
+pub record Site : Type 0 where
+  pub body : List ℕ
+  pub start : ℕ
+  pub index : ℕ
+  pub helper : List ℕ
+  pub target : ℕ
+  pub flag : ℕ
+  pub operation : Kind
+  pub width : ℕ
+
+abbrev pub call : Site → ℕ
+call s = get_or s.body s.index 0
+
+abbrev pub word : Site → ℕ
+word s = cond (eqb s.target 0) (call s) (get_or s.helper 4 0)
+
+-- Match every fixed bit, including register numbers. Bits 31:30
+-- select the width. The instruction classes have different A/L bits.
+abbrev pub decode : ℕ → Kind
+decode w = let op = w % 0x40000000 in
+    cond (ltb w 0x100000000)
+      (cond (eqb op 0x08dffe73) load
+        (cond (eqb op 0x089ffe76) store
+          (cond (eqb op 0x08e0fc41) cas
+            (cond (eqb op 0x38e00020) add invalid)))) invalid
+
+abbrev pub bytes : ℕ → ℕ
+bytes w = let top = w / 0x40000000 in
+    cond (eqb top 0) 1 (cond (eqb top 1) 2 (cond (eqb top 2) 4 8))
+
+abbrev pub modulus : ℕ → ℕ
+modulus w = let top = w / 0x40000000 in
+    cond (eqb top 0) 256 (cond (eqb top 1) 65536
+      (cond (eqb top 2) 4294967296 18446744073709551616))
+
+-- The observed libgcc layout uses a forward BL, BTI c, forward ADRP
+-- into x16, LDRB w16, CBZ to the fallback, the LSE word and RET.
+abbrev prologue : Site → Bool
+prologue s =
+    let page = get_or s.helper 1 0 in
+    let fetch = get_or s.helper 2 0 in
+    let pages = (page / 32 % 524288) * 4 + page / 536870912 % 4 in
+    let addr = ((s.target + 4) / 4096 + pages) * 4096 + fetch / 1024 % 4096 in
+    eqb (call s / 33554432) (0x94000000 / 33554432)
+      && eqb (s.start + 4 * s.index + 4 * (call s % 33554432)) s.target
+      && eqb (get_or s.helper 0 0) 0xd503245f
+      && eqb (page / 2147483648) 1 && eqb (page / 16777216 % 32) 16
+      && eqb (page % 32) 16 && ltb pages 1048576
+      && eqb (fetch / 4194304) (0x39400000 / 4194304)
+      && eqb (fetch % 1024) 0x210 && eqb addr s.flag
+      && eqb (get_or s.helper 3 0) 0x34000070
+      && eqb (get_or s.helper 5 0) 0xd65f03c0
+
+abbrev path : Kind → Site → Bool
+path load s = eqb s.target 0
+path store s = eqb s.target 0
+path cas s = prologue s && ltb 2 s.index
+    && eqb (get_or s.body (s.index - 3) 0) 0xaa1303e2
+    && eqb (get_or s.body (s.index - 2) 0) (cond (eqb s.width 8) 0xaa1703e1 0x2a1703e1)
+    && eqb (get_or s.body (s.index - 1) 0) (cond (eqb s.width 8) 0xaa1603e0 0x2a1603e0)
+path add s = prologue s && ltb 1 s.index
+    && eqb (get_or s.body (s.index - 2) 0) 0xaa1303e1
+    && eqb (get_or s.body (s.index - 1) 0) (cond (eqb s.width 8) 0xaa1603e0 0x2a1603e0)
+path _ _ = false
+
+abbrev reads : Kind → Bool
+reads load = true
+reads cas = true
+reads add = true
+reads _ = false
+
+abbrev changes : Kind → Bool
+changes store = true
+changes cas = true
+changes add = true
+changes initial = true
+changes _ = false
+
+abbrev bit : ℕ → ℕ → Bool
+bit w divisor = eqb (w / divisor % 2) 1
+
+abbrev acq : Kind → ℕ → Bool
+acq add w = bit w 0x800000
+acq load w = bit w 0x8000
+acq cas w = bit w 0x400000
+acq _ _ = false
+
+abbrev rel : Kind → ℕ → Bool
+rel add w = bit w 0x400000
+rel store w = bit w 0x8000
+rel cas w = bit w 0x8000
+rel initial _ = true
+rel _ _ = false
+
+pub record Checked (s : Site) : Type 0 where
+  pub site : path s.operation s ≡ true
+  pub exact : decode (word s) ≡ s.operation
+  pub size : bytes (word s) ≡ s.width
+  pub acquire : acq s.operation (word s) ≡ reads s.operation
+  pub release : rel s.operation (word s) ≡ changes s.operation
+
+pub data CheckedAll : List Site → Type 0 where
+  empty : CheckedAll []
+  more : (s : Site) {ss : List Site} → Checked s → CheckedAll ss → CheckedAll (s ∷ ss)
+
+pub data Member : Site → List Site → Type 0 where
+  first : (s : Site) (ss : List Site) → Member s (s ∷ ss)
+  later : {s : Site} {ss : List Site} (other : Site) → Member s ss → Member s (other ∷ ss)
+
+pub lookup : {s : Site} {ss : List Site} → Member s ss → CheckedAll ss → Checked s
+lookup (first _ _) (more _ check _) = check
+lookup (later _ m) (more _ _ rest) = lookup m rest
+
+-- Initial writes have their own events. A flag distinguishing them
+-- prevents an invalid opcode from being reclassified as initialization.
+pub record Trace (ss : List Site) : Type 0 where
+  pub count : ℕ
+  pub owner : ℕ → ℕ
+  pub addr : ℕ → ℕ
+  pub src : ℕ → ℕ
+  pub rank : ℕ → ℕ
+  pub old : ℕ → ℕ
+  pub operand : ℕ → ℕ
+  pub expected : ℕ → ℕ
+  pub init : ℕ → Bool
+  pub site : ℕ → Site
+  pub bound : (i : ℕ) → i < count → init i ≡ false → Member (site i) ss
+
+abbrev writes : Kind → ℕ → ℕ → ℕ → Bool
+writes cas old expected limit = eqb old (expected % limit)
+writes k _ _ _ = changes k
+
+abbrev update : Kind → ℕ → ℕ → ℕ → ℕ
+update add old operand limit = (old + operand) % limit
+update initial _ operand _ = operand
+update _ _ operand limit = operand % limit
+
+mod _ {ss : List Site} (t : Trace ss) where
+  abbrev pub kind : ℕ → Kind
+  kind i = cond (t.init i) initial (decode (word (t.site i)))
+
+  abbrev pub limit : ℕ → ℕ
+  limit i = modulus (word (t.site i))
+
+  abbrev pub program : A.Program
+  program = record {
+      size = t.count; owner = t.owner; loc = t.addr; src = t.src; rank = t.rank;
+      observed = t.old; reads = λ i. reads (kind i);
+      writes = λ i. writes (kind i) (t.old i) (t.expected i) (limit i);
+      acquire = λ i. acq (kind i) (word (t.site i));
+      release = λ i. rel (kind i) (word (t.site i));
+      rcpc = λ _. false; fence = λ _. A.none; returning = λ _. true;
+      stored = λ i. update (kind i) (t.old i) (t.operand i) (limit i);
+  }
+
+  tags : CheckedAll ss → (i : ℕ) → i < t.count
+      → (program.acquire i ≡ program.reads i) × (program.release i ≡ changes (kind i))
+  tags all i lt = go (t.init i) refl
+    where
+      go : (b : Bool) → t.init i ≡ b →
+          let k = cond b initial (decode (word (t.site i))) in
+          (acq k (word (t.site i)) ≡ reads k) × (rel k (word (t.site i)) ≡ changes k)
+      go true _ = (refl, refl)
+      go false eq =
+          let c = lookup (t.bound i lt eq) all in
+          subst (λ k. (acq k (word (t.site i)) ≡ reads k)
+                × (rel k (word (t.site i)) ≡ changes k)) (sym c.exact) (c.acquire, c.release)
+
+  policy : CheckedAll ss → A.Strong program
+  policy all = record {
+      loads = λ i r. (tags all i r.0).0 ∙ r.1;
+      stores = λ i w. (tags all i w.0).1 ∙ written (kind i) (t.old i) (t.expected i) (limit i) w.1;
+  }
+    where
+      written : (k : Kind) (v e m : ℕ) → writes k v e m ≡ true → changes k ≡ true
+      written cas _ _ _ _ = refl
+      written initial _ _ _ e = e
+      written load _ _ _ e = e
+      written store _ _ _ e = e
+      written invalid _ _ _ e = e
+      written add _ _ _ e = e
+
+  pub serial : CheckedAll ss → (g : A.Arm program) → M.Serial program (O.height program g)
+  serial all g = M.strong program g (policy all)
+
+  -- A sequence of consecutive write ranks at a location. No particular
+  -- thread, reads-from choice, or number of other locations is fixed.
+  pub record Chain (n : ℕ) (f : ℕ → ℕ) : Type 0 where
+    pub small : n < 18446744073709551616
+    pub start : program.stored (f 0) ≡ 0
+    pub valid : (i : ℕ) → i ≤ n → A.Write program (f i)
+    pub address : (i : ℕ) → i < n → t.addr (f i) ≡ t.addr (f (suc i))
+    pub order : (i : ℕ) → i < n → t.rank (f (suc i)) ≡ suc (t.rank (f i))
+    pub adds : (i : ℕ) → i < n → kind (f (suc i)) ≡ add
+    pub wide : (i : ℕ) → i < n → limit (f (suc i)) ≡ 18446744073709551616
+    pub unit : (i : ℕ) → i < n → t.operand (f (suc i)) ≡ 1
+
+  mod _ (all : CheckedAll ss) (g : A.Arm program) where
+    previous : (i j : ℕ) → A.Write program i → A.Rmw program j
+        → t.addr i ≡ t.addr j → t.rank j ≡ suc (t.rank i) → t.src j ≡ i
+    previous i j w rmw same rank =
+        let (src, gap) = (serial all g).immediate j rmw in
+        let loc = src.2 ∙ sym same in
+        let cases : (t.rank (t.src j) ≡ t.rank i) ⊎ (t.rank (t.src j) < t.rank i) =
+              omega only (src.3, rank) in
+        elim cases [
+          | inl eq ↦ g.unique (t.src j) i src.0 w loc eq
+          | inr lt ↦ absurd (gap i (src.0, w, loc, lt) (w, rmw.1, same, omega only rank))
+        ]
+
+    mod _ (n : ℕ) (f : ℕ → ℕ) (c : Chain n f) where
+      pub before : (i : ℕ) → i < n → t.old (f (suc i)) ≡ program.stored (f i)
+      before i valid =
+          let w = c.valid (suc i) valid in
+          let r : A.Read program (f (suc i)) = (w.0, ap reads (c.adds i valid)) in
+          let eq = previous (f i) (f (suc i)) (c.valid i (omega only valid))
+                (r, w) (c.address i valid) (c.order i valid) in
+          g.value (f (suc i)) r ∙ ap program.stored eq
+
+      pub count : (i : ℕ) → i ≤ n → program.stored (f i) ≡ i
+      count zero _ = c.start
+      count (suc i) valid =
+          let j = f (suc i) in
+          let old = before i valid ∙ count i (omega only valid) in
+          ap (λ k. update k (t.old j) (t.operand j) (limit j)) (c.adds i valid)
+          ∙ ap (λ x. (x + t.operand j) % limit j) old
+          ∙ ap (λ v. (i + v) % limit j) (c.unit i valid)
+          ∙ ap (λ m. (i + 1) % m) (c.wide i valid)
+          ∙ mod-eq_of_lt (omega only (valid, c.small))
+          ∙ omega
+
+      pub writer : (i : ℕ) → i < n → t.old (f (suc i)) ≡ i
+      writer i valid = before i valid ∙ count i (omega only valid)
+
+      pub observed : (r : ℕ) → A.Read program r → t.src r ≡ f n → t.old r ≡ n
+      observed r read final = g.value r read ∙ ap program.stored final ∙ count n omega
+
+  -- One initialized location and arbitrary many 64-bit CAS(0,42)
+  -- attempts. Other addresses may contain any of the supported sites.
+  pub record Attempt (seed i : ℕ) : Type 0 where
+    pub address : t.addr i ≡ t.addr seed
+    pub valid : i < t.count
+    pub mode : kind i ≡ cas
+    pub wide : limit i ≡ 18446744073709551616
+    pub expected : t.expected i ≡ 0
+    pub desired : t.operand i ≡ 42
+
+  pub record Contest (seed : ℕ) : Type 0 where
+    pub zeroed : program.stored seed ≡ 0
+    pub closed : (i : ℕ) → A.Write program i → t.addr i ≡ t.addr seed
+        → (i ≡ seed) ⊎ Attempt seed i
+
+  mod _ (all : CheckedAll ss) (g : A.Arm program) (seed : ℕ) (c : Contest seed) where
+    read : (i : ℕ) → Attempt seed i → A.Read program i
+    read i a = (a.valid, ap reads a.mode)
+
+    success : (i : ℕ) → Attempt seed i → program.writes i ≡ eqb (t.old i) 0
+    success i a =
+        ap (λ k. writes k (t.old i) (t.expected i) (limit i)) a.mode
+        ∙ ap (λ e. eqb (t.old i) (e % limit i)) a.expected
+        ∙ ap (λ m. eqb (t.old i) (0 % m)) a.wide
+
+    posted : (i : ℕ) → Attempt seed i → program.stored i ≡ 42
+    posted i a =
+        ap (λ k. update k (t.old i) (t.operand i) (limit i)) a.mode
+        ∙ ap (λ d. d % limit i) a.desired ∙ ap (λ m. 42 % m) a.wide
+
+    source_cases : (i : ℕ) → Attempt seed i →
+        ((t.src i ≡ seed) × (t.old i ≡ 0))
+        ⊎ (Attempt seed (t.src i) × (t.old i ≡ 42) × (t.old (t.src i) ≡ 0))
+    source_cases i a =
+        let r = read i a in
+        let src = g.source i r in
+        let val = g.value i r in
+        elim (c.closed (t.src i) src (g.location i r ∙ a.address)) [
+          | inl eq ↦ inl (eq, val ∙ ap program.stored eq ∙ c.zeroed)
+          | inr other ↦ inr (other, val ∙ posted (t.src i) other,
+              (eqb-eq-true_iff _ _).0 (sym (success (t.src i) other) ∙ src.1))
+        ]
+
+    win : (i : ℕ) → Attempt seed i → t.old i ≡ 0 → (t.src i ≡ seed) × A.Rmw program i
+    win i a old =
+        let write : A.Write program i = (a.valid, success i a ∙ (eqb-eq-true_iff _ _).1 old) in
+        elim (source_cases i a) [
+          | inl pair ↦ (pair.0, (read i a, write))
+          | inr triple ↦ absurd (omega only (old, triple.1))
+        ]
+
+    unique : (i j : ℕ) → Attempt seed i → Attempt seed j → t.old i ≡ 0 → t.old j ≡ 0 → i ≡ j
+    unique i j x y a b =
+        let (ix, ri) = win i x a in
+        let (jy, rj) = win j y b in
+        let (left, ni) = (serial all g).immediate i ri in
+        let (right, nj) = (serial all g).immediate j rj in
+        let same = x.address ∙ sym y.address in
+        let eq = ix ∙ sym jy in
+        let cases : (t.rank i < t.rank j) ⊎ (t.rank i ≡ t.rank j) ⊎ (t.rank j < t.rank i) = omega in
+        elim cases [
+          | inl lt ↦ absurd (nj i (subst (λ k. A.Co program k i) eq left) (ri.1, rj.1, same, lt))
+          | inr (inl tie) ↦ g.unique i j ri.1 rj.1 same tie
+          | inr (inr lt) ↦ absurd (ni j (subst (λ k. A.Co program k j) (sym eq) right)
+                (rj.1, ri.1, sym same, lt))
+        ]
+
+    abbrev pub Result : Type 0
+    Result = (i : ℕ) × Attempt seed i × (t.old i ≡ 0)
+        × ((j : ℕ) → Attempt seed j → (i ≡ j) ⊎ (t.old j ≡ 42))
+
+    result : (i : ℕ) → Attempt seed i → t.old i ≡ 0 → Result
+    result i a won = (i, a, won, λ j b. elim (source_cases j b) [
+      | inl pair ↦ inl (unique i j a b won pair.1)
+      | inr triple ↦ inr triple.1
+    ])
+
+    pub winner : (i : ℕ) → Attempt seed i → Result
+    winner i a = elim (source_cases i a) [
+      | inl pair ↦ result i a pair.1
+      | inr triple ↦ result (t.src i) triple.0 triple.2
+    ]

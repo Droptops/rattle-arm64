@@ -1,0 +1,250 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Specialization of the compiler contract for the static, no-input A64 ABI.
+-- This port's machine has one thread and never asks for a mapping. The only
+-- transition to Linux is SVC #0 with X8 = 93. Allocation policy is unobserved.
+from Prim.Native.Nat use ℕ
+from RattleArm use arm64
+use RattleArmProof.Backend as B
+use RattleArmProof.Fair as F
+use RattleArmProof.Loader as L
+use RattleArmProof.Machine as M
+use RattleArmProof.Process as P
+use RattleArmProof.Rights as R
+from RattleArmProof.Typed use code, limits
+from RattleArmProof.Direct use Succeeds
+from RattleBehavior.Behavior use
+    Explanation, HangingCalls, IsSafe, Source
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use link
+from RattleLanguage.Syntax use Function, u8, Ty
+from RattleLinux.SystemCalls use linux_calls
+from RattleLinuxDescriptors.Table use Descriptors, IsRunFrom, stops
+from RattleReference.Encoding.BuiltIn use Definition
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+
+abbrev pub defaults : RuntimeConfig
+defaults = record {
+  stack_size = 65536;
+  thread_overhead = 0;
+  table_space = 0;
+  uses_avx512 = false;
+  inputs = none;
+}
+
+pub record Host : Type 0 where
+  pub page_size : ℕ
+  pub can_exit : Bool
+  pub guarded_return : Bool
+  pub inherited : Descriptors
+
+pub record Task : Type 0 where
+  pub file : List ℕ
+  pub words : List ℕ
+  pub launch : L.Launch
+  pub fds : Descriptors
+  pub state : P.State
+
+abbrev pub begin : Host → List ℕ → List ℕ → L.Launch → Task
+begin host file words launch = record {
+  file = file;
+  words = words;
+  launch = launch;
+  fds = host.inherited;
+  state = P.live (M.active M.initial);
+}
+
+abbrev pub start : Host → HangingCalls → List ℕ → L.Launch → Task → Type 0
+start host _ file launch first =
+    (words : List ℕ) × (L.start file launch ≡ some words) × (first ≡ begin host file words launch)
+
+abbrev pub available : Source → Host → L.Launch → Type 0
+available _ host launch =
+    (host.page_size ≡ launch.page_size) × (host.can_exit ≡ true) × (host.guarded_return ≡ false)
+
+abbrev pub read_only : List ℕ → Type 0
+read_only file = (L.u32 file 68 ≡ 5) × (L.u32 file 124 ≡ 6) × (L.static_image file ≡ true)
+
+-- Static mapping. Every course of allocation choices is immaterial since
+-- a reachable supervisor call can only exit.
+abbrev pub Allocator : Type 0
+Allocator = ℕ → ℕ → ℕ
+
+abbrev pub with_state : Task → P.State → Task
+with_state task s = record task { state = s }
+
+abbrev pub reachable : Task → Task → Type 0
+reachable first now =
+    (s : P.State) × P.Reachable first.words s × (now ≡ with_state first s)
+
+abbrev pub machine : Host → HangingCalls → Task → Allocator → B.Execution Task
+machine _ _ first _ = record {
+  Defined = (s : P.State) → P.Reachable first.words s → s ≡ P.live M.crashed → ⊥;
+  Reachable = reachable first;
+  KeepsToSubset = λ _ now. R.InSubset now.words now.state;
+  HasRights = λ now. R.HasRights now.file now.words now.launch now.state;
+  WaitsForReturn = (s : P.State) → P.Reachable first.words s → R.OnlyExit first.words s;
+  Run = P.Run first.words;
+  state = λ r t. with_state first (r.state t);
+  Fair = P.Fair;
+  NeverKilled = P.NeverKilled;
+}
+
+abbrev pub platform : B.Platform
+platform = record {
+  target = arm64;
+  File = List ℕ;
+  Host = Host;
+  Launch = L.Launch;
+  Process = Task;
+  Allocator = Allocator;
+  Valid = λ file l. L.valid file l ≡ true;
+  Loadable = λ file l. (words : List ℕ) × (L.start file l ≡ some words);
+  HasNoWritableCode = read_only;
+  launched = λ _ _ src. src;
+  IsHost = available;
+  IsStart = start;
+  inherited = λ first. first.fds;
+  snapshot = λ now. P.snapshot now.state;
+  machine = machine;
+}
+
+abbrev pub linked : List Definition → Program
+linked defs = link arm64 limits linux_calls [ code defs ]
+
+abbrev pub Signature : Program → ℕ → Type 0
+Signature p entry = (f : Function) → p.functions entry ≡ some f
+    → (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+
+abbrev pub IsCompiledFrom : RuntimeConfig → Program → ℕ → List ℕ → Type 0
+IsCompiledFrom = B.IsCompiledFrom platform
+
+table : (inherited : Descriptors) (s : P.State) → IsRunFrom inherited (P.snapshot s).trace
+table _ P.killed = stops
+table _ (P.live (M.active _)) = stops
+table _ (P.live (M.stopped _)) = stops
+table _ (P.live M.crashed) = stops
+
+abbrev good : Option Function → Type 0
+good none = ⊥
+good (some f) =
+    (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+
+-- This check requires a real main, including when the upstream signature
+-- implication alone would be vacuous.
+abbrev pub Entry : Program → ℕ → Type 0
+Entry p entry = good (p.functions entry)
+
+mod _ (file words : List ℕ) (defs : List Definition) (entry value : ℕ)
+    (loaded : L.Loaded file words) (checked : R.Checked words)
+    (trace_proof : M.Exits words value) (ends : Succeeds defs entry value) where
+  abbrev src : Source
+  src = F.source (linked defs) entry defaults
+
+  explained : (s : P.State) → P.Reachable words s → B.MayShow src (P.snapshot s)
+  explained s path = elim (P.observed trace_proof path) [
+    | inl eq ↦ subst (B.MayShow src) (sym eq)
+        (F.running_prefix (linked defs) entry value defaults refl ends)
+    | inr eq ↦ subst (B.MayShow src) (sym eq)
+        (F.exited_prefix (linked defs) entry value defaults refl ends)
+  ]
+
+  pub explains_run : (hang : HangingCalls) (r : P.Run words) → P.Fair r → P.NeverKilled r
+      → Explanation src hang (P.behavior r)
+  explains_run hang r fair alive =
+      F.explain (linked defs) entry value defaults refl ends hang (P.behavior r)
+        (P.shape r trace_proof fair alive)
+
+  runs : (h : Host) (l : L.Launch) (hang : HangingCalls) (a : Allocator)
+      → L.valid file l ≡ true
+      → B.RunsAs platform src hang (begin h file words l) (machine h hang (begin h file words l) a)
+  runs h l hang a ok = record {
+    is_defined = λ _ path. P.safe trace_proof path;
+    keeps_to_subset = λ _ (s, path, same).
+        subst (λ now. R.InSubset now.words now.state) (sym same) (R.subset words checked s path);
+    has_rights = λ _ (s, path, same).
+        subst (λ now. R.HasRights now.file now.words now.launch now.state) (sym same)
+          (R.authorize file words l loaded (L.environment file l ok) s (R.subset words checked s path));
+    waits_for_return = λ s path. R.unchanged words s (R.subset words checked s path);
+    follows_table = λ _ (s, _, same).
+        subst (λ now. IsRunFrom h.inherited (P.snapshot now.state).trace) (sym same)
+          (table h.inherited s);
+    is_explained = λ _ (s, path, same).
+        subst (λ now. B.MayShow src (P.snapshot now.state)) (sym same) (explained s path);
+    is_allowed = λ r fair alive. ∣ explains_run hang r fair alive ∣₁;
+  }
+
+  -- The proof does not assume the host or safety premises to get its
+  -- behavior. A successful start pins both the loaded code and the stack.
+  all_starts : (h : Host) (l : L.Launch) (hang : HangingCalls) (first : Task)
+      → start h hang file l first → (a : Allocator)
+      → B.RunsAs platform src hang first (machine h hang first a)
+  all_starts h l hang first (actual, begun, eq) a =
+      let (ok, same) = loaded.only l actual begun in
+      let launch_eq = eq ∙ ap (λ ws. begin h file ws l) same in
+      subst (λ root. B.RunsAs platform src hang root (machine h hang root a))
+        (sym launch_eq) (runs h l hang a ok)
+
+  pub compiled : Entry (linked defs) entry → IsCompiledFrom defaults (linked defs) entry file
+  compiled signature = record {
+    is_for_linux = (refl, refl);
+    has_signature = λ f same. subst good same signature;
+    is_executable = record {
+      loads = λ launch ok. (words, loaded.loads launch ok);
+      no_writable_code = (loaded.no_writable_code, loaded.stack_permissions, loaded.no_interpreter);
+      locals_size = 0;
+      locals_need_it = ([], tt, omega);
+      runs = λ h l hang first _ _. all_starts h l hang first;
+    };
+  }
+
+-- Witness all premises on a real parsed image, including a fair run that
+-- is never killed. The certificate supplies safety separately from IsCompiledFrom.
+abbrev pub example_host : Host
+example_host = record {
+  page_size = 4096; can_exit = true; guarded_return = false; inherited = λ _. true;
+}
+
+pub record Ready (file words : List ℕ) (program : Program) (entry : ℕ) : Type 0 where
+  pub safe : IsSafe (F.source program entry defaults)
+  pub compiled_from : IsCompiledFrom defaults program entry file
+  pub parsed : L.Loaded file words
+  pub host : Host
+  pub launch : L.Launch
+  pub valid : L.valid file launch ≡ true
+  pub supported : available (F.source program entry defaults) host launch
+  pub starts : (hang : HangingCalls) → start host hang file launch (begin host file words launch)
+  pub run : P.Run words
+  pub fair : P.Fair run
+  pub alive : P.NeverKilled run
+  pub explains : (hang : HangingCalls)
+      → Explanation (F.source program entry defaults) hang (P.behavior run)
+
+pub ready : (file words : List ℕ) (defs : List Definition) (entry value : ℕ)
+    → (loaded : L.Loaded file words) → R.Checked words
+    → M.Exits words value → Succeeds defs entry value
+    → IsSafe (F.source (linked defs) entry defaults)
+    → IsCompiledFrom defaults (linked defs) entry file
+    → Ready file words (linked defs) entry
+ready file words defs entry value loaded checked trace_proof ends safe theorem =
+    let (l, ok, begun) = loaded.possible in
+    let env = L.environment file l ok in
+    record {
+      safe = safe;
+      compiled_from = theorem;
+      parsed = loaded;
+      host = example_host;
+      launch = l;
+      valid = ok;
+      supported = (sym env.page_size, refl, refl);
+      starts = λ _. (words, begun, refl);
+      run = P.exists_run words;
+      fair = P.fair words;
+      alive = P.not_killed words;
+      explains = λ hang. explains_run file words defs entry value loaded checked trace_proof ends hang
+          (P.exists_run words) (P.fair words) (P.not_killed words);
+    }

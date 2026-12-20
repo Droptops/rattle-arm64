@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Error branches of the pinned join implementation. Invalid caller
+-- values are synthetic probes, not supported pthread operations.
+use GlibcJoin.Machine as M
+use GlibcJoin.Loop as L
+use PthreadRace.Parent as P
+from GlibcJoin.Join use entry, pd, self, tid, stack, dest, back
+from PthreadRace.Extra use run
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Path use refl, ◌≡◌
+
+abbrev Error : ℕ → ℕ → M.CPU → Type 0
+Error code t c = (c.status ≡ M.boundary) × (c.pc ≡ back)
+    × (c.reg 0 ≡ code) × (c.reg 31 ≡ stack)
+    × (c.ram dest ≡ 31337) × (c.ram tid ≡ t)
+    × (c.ram (self + 248) ≡ 0) × (c.ram (self + 264) ≡ 0)
+
+pub no_such_thread : (a : ℕ) → Error 3 0xffffffff (run 240 (entry 0xffffffff a dest))
+no_such_thread _ = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub null : (a : ℕ) → Error 3 12345 (run 240 (M.put (entry 12345 a dest) 0 0))
+null _ = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub detached : (a : ℕ) → Error 22 12345
+    (run 240 (M.store (entry 12345 a dest) (pd + 1056) pd))
+detached _ = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub deadlock : (a : ℕ) → Error 35 12345
+    (run 240 (M.store (M.put (entry 12345 a dest) 0 self) (self + 208) 12344))
+deadlock _ = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub cycle : (a : ℕ) → Error 35 12345
+    (run 240 (M.store (entry 12345 a dest) (self + 1056) pd))
+cycle _ = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev error_run : M.CPU → ℕ → M.CPU
+error_run c code = run 200 (M.resume c c.pc (M.D - code))
+
+-- For every state reachable at the wait syscall, even when earlier
+-- waits were interrupted, return errors leave the descriptor joinable.
+mod _ (s : L.Slot) (c : M.CPU) where
+  timed : Error 110 (c.ram tid) (error_run (P.waiting_mask s c) 110)
+  timed = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+  overflowed : Error 75 (c.ram tid) (error_run (P.waiting_mask s c) 75)
+  overflowed = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+  pub timeout : P.Pending s c → Error 110 (c.ram tid) (error_run c 110)
+  timeout h = rw (P.same_wait s c h) timed
+
+  pub overflow : P.Pending s c → Error 75 (c.ram tid) (error_run c 75)
+  overflow h = rw (P.same_wait s c h) overflowed
+
+  pub fatal : P.Pending s c → ((error_run c 14).status ≡ M.boundary) × ((error_run c 14).pc ≡ 0x7aa90)
+  fatal h = rw (P.same_wait s c h) (refl, refl)

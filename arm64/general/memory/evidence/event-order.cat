@@ -1,0 +1,4 @@
+"event order check"
+include "cos.cat"
+empty rmw & (fr;co) as atom
+acyclic (po | rmw | fr | rf | co) as eventorder

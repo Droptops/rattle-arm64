@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A constructive finite linear extension. Count ob predecessors
+-- among representatives, breaking ties by slot index.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, false≢true, true, cond
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from GeneralMemory.Relations use Program, Arm, Event, W, R, Mem, Active, slot, Read, Write
+
+abbrev pub rep : Program → ℕ → Event
+rep p i = cond (p.writes i) (W i) (R i)
+
+pub rep_write : (p : Program) (i : ℕ) → Write p i → rep p i ≡ W i
+rep_write p i w = ap (λ b. cond b (W i) (R i)) w.1
+
+pub rep_slot : (p : Program) (i : ℕ) → slot (rep p i) ≡ i
+rep_slot p i = go (p.writes i)
+  where
+    go : (b : Bool) → slot (cond b (W i) (R i)) ≡ i
+    go true = refl
+    go false = refl
+
+pub rep_active : (p : Program) (i : ℕ) → Mem p i → Active p (rep p i)
+rep_active p i m = go (p.writes i) refl m
+  where
+    go : (b : Bool) → p.writes i ≡ b → Mem p i → Active p (cond b (W i) (R i))
+    go true eq (inl r) = (r.0, eq)
+    go true eq (inr w) = w
+    go false _ (inl r) = r
+    go false eq (inr w) = absurd (false≢true (sym eq ∙ w.1))
+
+-- Promote the target read to its write for a read-modify-write.
+pub finish_read : (p : Program) (g : Arm p) (x : Event) (i : ℕ)
+    → Read p i → g.ob x (R i) ≡ true → g.ob x (rep p i) ≡ true
+finish_read p g x i r before = go (p.writes i) refl
+  where
+    go : (b : Bool) → p.writes i ≡ b → g.ob x (cond b (W i) (R i)) ≡ true
+    go false _ = before
+    go true eq = g.trans x (R i) (W i) before (g.aob i (r, (r.0, eq)))
+
+abbrev bit : Bool → ℕ
+bit false = 0
+bit true = 1
+
+abbrev pub count : ℕ → (ℕ → Bool) → ℕ
+count zero _ = 0
+count (suc k) f = count k f + bit (f k)
+
+subset : (a b : Bool) → (a ≡ true → b ≡ true) → bit a ≤ bit b
+subset false _ _ = omega
+subset true b h = omega only (ap bit (h refl))
+
+mod _ (f g : ℕ → Bool) (sub : (i : ℕ) → f i ≡ true → g i ≡ true) where
+  weak : (n : ℕ) → count n f ≤ count n g
+  weak zero = omega
+  weak (suc k) = omega only (weak k, subset (f k) (g k) (sub k))
+
+  pub proper : (n i : ℕ) → i < n → (f i ≡ true → ⊥) → g i ≡ true
+      → count n f < count n g
+  proper zero _ lt _ _ = absurd (omega only lt)
+  proper (suc k) i lt absent present =
+      let cases : (i < k) ⊎ (i ≡ k) = omega only lt in
+      elim cases [
+        | inl earlier ↦ omega only
+            (proper k i earlier absent present, subset (f k) (g k) (sub k))
+        | inr eq ↦
+            let gap : bit (f k) < bit (g k) =
+                omega only (ap (λ v. bit (f v)) eq, ap (λ v. bit (g v)) eq,
+                            off (f i) absent, ap bit present) in
+            omega only (weak k, gap)
+      ]
+    where
+      off : (b : Bool) → (b ≡ true → ⊥) → bit b ≡ 0
+      off true bad = absurd (bad refl)
+      off false _ = refl
+
+abbrev pub height : (p : Program) → Arm p → ℕ → ℕ
+height p g j = count p.size (λ i. g.ob (rep p i) (rep p j))
+
+pub increase : (p : Program) (g : Arm p) (i j : ℕ)
+    → i < p.size → g.ob (rep p i) (rep p j) ≡ true → height p g i < height p g j
+increase p g i j valid edge =
+    proper (λ k. g.ob (rep p k) (rep p i)) (λ k. g.ob (rep p k) (rep p j))
+      (λ k e. g.trans (rep p k) (rep p i) (rep p j) e edge)
+      p.size i valid (g.external (rep p i)) edge
+
+abbrev pub Before : (ℕ → ℕ) → ℕ → ℕ → Type 0
+Before h i j = (h i < h j) ⊎ ((h i ≡ h j) × (i < j))
+
+pub record Total (h : ℕ → ℕ) : Type 0 where
+  pub strict : (i : ℕ) → Before h i i → ⊥
+  pub trans : (i j k : ℕ) → Before h i j → Before h j k → Before h i k
+  pub compare : (i j : ℕ) → Before h i j ⊎ (i ≡ j) ⊎ Before h j i
+
+pub total : (h : ℕ → ℕ) → Total h
+total h = record {
+    strict = λ i bad. omega only bad;
+    trans = λ i j k a b. omega only (a, b);
+    compare = λ i j. omega;
+}

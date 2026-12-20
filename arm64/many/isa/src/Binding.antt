@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Connect the platform contract to precisely the crate list and the link
+-- operation that occur in the upstream IsVerified type.
+from Prim.Native.Nat use ℕ, ◌<◌
+use ManyArm.Image as E
+use ManyArm.Platform as P
+use RattleArmProof.Backend as B
+from RattleArmProof.Fair use source
+from RattleArmProof.Linux use defaults
+from RattleArmProof.Typed use limits
+from RattleArmLinuxProof.Model use target
+from RattleBehavior.Behavior use IsSafe
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Verified use IsVerified
+from RattleLinux.SystemCalls use linux_calls
+from RattleStatements.Linking.Launching {0} use no_loader
+use RattleManyMir as Mir
+from std.List use [], ◌∷◌
+from std.Path use subst
+
+use ManyArm.Ready as R
+
+pub record Certified (n : ℕ) : Type 0 where
+  pub verified : IsVerified target limits linux_calls no_loader.launcher.loader
+      [ Mir.code_at n ] 2 (λ _. Mir.claim_at n)
+  pub safe : IsSafe (source (link target limits linux_calls [ Mir.code_at n ]) 2 defaults)
+  pub compiled : B.IsCompiledFrom P.platform defaults
+      (link target limits linux_calls [ Mir.code_at n ]) 2 (E.emit n)
+  pub exhibited : R.Ready n
+
+pub linked : (n : ℕ) → 0 < n → n < 4294967296 → Certified n
+linked n pos small =
+  let proof = R.ready n pos small in
+  record {
+    verified = Mir.verified_at n;
+    safe = subst (λ p. IsSafe (source p 2 defaults)) (Mir.same_at n) proof.safe;
+    compiled = subst (λ p. B.IsCompiledFrom P.platform defaults p 2 (E.emit n))
+        (Mir.same_at n) proof.compiled;
+    exhibited = proof;
+  }

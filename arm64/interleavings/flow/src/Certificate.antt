@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One symbolic compiler theorem for every positive u32 count.
+from Prim.Native.Nat use ℕ, ◌<◌
+use ManyArm.Image as E
+use ManyArm.Dispatch as D
+use ArmFlow.Schedule as S
+use ArmFlow.Step as T
+use ArmFlow.Platform as X
+use ManyArm.Observation as Old
+use ManyArm.Platform as P
+use ArmFlow.Observation as Obs
+use ManyBlocks as A
+use A64Threads.Platform as Host
+use HeapArm.Platform as H
+use RattleArmProof.Backend as B
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+use RattleManyFair.Observation as O
+from RattleManyFair.Bridge use src
+use RattleManyMir as Mir
+use RattleBehavior.Behavior as R
+from RattleLinuxDescriptors.Table use IsRunFrom
+from RattleLanguage.Syntax use Function, Ty, u8
+from std.Bool use true
+from std.List use List, []
+from std.Option use some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub IsCompiledFrom : ℕ → List ℕ → Type 0
+IsCompiledFrom n = B.IsCompiledFrom X.platform L.defaults (Mir.program_at n) 2
+
+abbrev signature : Function → Type 0
+signature f = (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+
+mod _ (n : ℕ) (pos : 0 < n) (small : n < 4294967296) where
+  abbrev image : List ℕ
+  image = E.emit n
+
+  abbrev loaded : ELF.Loaded image (A.code n)
+  loaded = E.loaded n small
+
+  mod _ (h : Host.Host) (l : ELF.Launch) (hang : R.HangingCalls) (a : P.Policy) where
+    abbrev first : P.Task
+    first = P.begin h image (A.code n) l
+
+    abbrev o : O.Outcome
+    o = P.answer n a image l
+
+    abbrev allowed : O.admissible n o
+    allowed = P.legal n (H.granted (a.mapping image l)) a.capacity
+
+    runs : ELF.valid image l ≡ true
+        → B.RunsAs X.platform (src n) hang first (X.machine h hang first a)
+    runs valid = record {
+      is_defined = (A.checked n pos small, refl, (λ r. S.holds n o r pos allowed),
+          λ r t.
+            let s = T.ready n o r t in
+            let a = r.schedule.choice t in
+            let g = T.prepared n o r pos allowed t (S.holds n o r pos allowed t) in
+            let bound = (Old.facts n o allowed s.pc s.calls s.pool.made g.where_at).width in
+            subst (D.Backed first.words n o s a) (sym (r.next t))
+              (D.every n (A.checked n pos small) o s g bound a));
+      keeps_to_subset = λ _ (r, t, same).
+          subst P.subset (sym same) (refl, Obs.bounds n pos o allowed r small t);
+      has_rights = λ _ (r, t, same).
+          subst (P.rights o) (sym same)
+            (loaded, ELF.environment image l valid, P.room n a image l,
+             (Obs.known n pos o allowed r t).allocated);
+      waits_for_return = λ r. Obs.waited n pos o allowed r;
+      follows_table = λ _ (r, t, same).
+          subst (λ task. IsRunFrom h.loader.inherited task.snapshot.trace)
+            (sym same) (Obs.tables n pos o allowed r t h.loader.inherited);
+      is_explained = λ _ (r, t, same).
+          subst (λ task. B.MayShow (src n) task.snapshot) (sym same)
+            (Obs.prefix n pos o allowed r t);
+      is_allowed = λ r fair alive. ∣ Obs.explains n pos o allowed r hang fair alive ∣₁;
+    }
+
+    all_starts : (t : P.Task) → P.start h hang image l t
+        → B.RunsAs X.platform (src n) hang t (X.machine h hang t a)
+    all_starts t (ws, begun, same) =
+        let (valid, exact) = loaded.only l ws begun in
+        subst (λ root. B.RunsAs X.platform (src n) hang root (X.machine h hang root a))
+          (sym (same ∙ ap (λ actual. P.begin h image actual l) exact)) (runs valid)
+
+  pub compiled : IsCompiledFrom n (E.emit n)
+  compiled = record {
+    is_for_linux = (refl, refl);
+    has_signature = λ f same. subst signature (some-injective (Mir.parent n) f same)
+        (refl, refl, refl);
+    is_executable = record {
+      loads = λ l valid. (A.code n, loaded.loads l valid);
+      no_writable_code = (loaded.no_writable_code, loaded.stack_permissions, loaded.no_interpreter);
+      locals_size = 0;
+      locals_need_it = ([], tt, omega);
+      runs = λ h l hang t _ _ s a. all_starts h l hang a t s;
+    };
+  }

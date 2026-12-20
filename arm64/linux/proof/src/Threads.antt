@@ -1,0 +1,102 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleGuaranteesTests.Threads and RattleMachineTests.Parts.
+from RattleArmLinuxProof.Model use Valid, intro, program
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from RattleGuarantees.Guarantee use AnyIo, Claim, IsCorrect, main_call, usual_assumptions
+from RattleGuarantees.Proofs.Endings use bad_ending
+from RattleGuarantees.Proofs.Termination use never_deadlocks
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use
+    Body, Local, add, atomic_load, atomic_store, bool, cast, constant, copy, fetch, function,
+    function_pointer, int, intrinsic, map_pages, non_null, raw_pointer, return, seq_cst, skip,
+    spawn, store, u32, u64, u8, unit, wait, wake, wrapping, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use MayEnd, faulted, returned
+from RattleMachineTests.Build use at, fn, word, ◌≔◌
+from RattleMachineTests.Deadlock use may_deadlock
+from RattleMachineTests.Run use by_running
+from RattleMachineTests.Script use no_scripts
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl
+
+-- The main thread waits on a zeroed 32-bit word and returns its value.
+abbrev waiting_for : ((flag nothing old : Local) → Body) → List Definition
+waiting_for child = [
+  of_code 2 (fn [] (int u8) [ raw_pointer, non_null, bool, unit, int u32, int u8 ]
+      λ flag entry started nothing count result.
+        flag ≔ intrinsic map_pages [ word 4096 ]
+        ⨾ entry ≔ function_pointer (function 3 [])
+        ⨾ started ≔ intrinsic spawn [ copy entry, copy flag, constant (int u64) 0 ]
+        ⨾ nothing ≔ intrinsic wait [ copy flag, constant (int u32) 0 ]
+        ⨾ count ≔ intrinsic (atomic_load seq_cst (int u32)) [ copy flag ]
+        ⨾ result ≔ cast (int u32) (int u8) (copy count)
+        ⨾ return (copy result) ⨾ skip),
+  of_code 3 (fn [ raw_pointer ] unit [ unit, int u32 ] child),
+]
+
+abbrev pub signal : List Definition
+signal = waiting_for λ flag nothing old.
+    old ≔ intrinsic (fetch (add wrapping) seq_cst (int u32)) [ copy flag, constant (int u32) 42 ]
+    ⨾ nothing ≔ intrinsic wake [ copy flag, constant (int u32) 1 ]
+    ⨾ return (constant unit 0) ⨾ skip
+
+pub typed : Valid signal
+typed = intro signal refl refl refl
+
+abbrev Handoff : Type 0
+Handoff = MayEnd (program signal) (main_call 2) (returned (Value.int u8 (pos 42))) []
+
+-- The parent waits first, the child updates, then wakes.
+pub waits_first : Handoff
+waits_first = by_running (program signal) (no_scripts (program signal)) (main_call 2)
+    [ (0, 0), (0, 0), (1, 0), (1, 0) ] (returned (Value.int u8 (pos 42)), []) refl
+
+-- The child updates and wakes before the parent can sleep.
+pub signals_first : Handoff
+signals_first = by_running (program signal) (no_scripts (program signal)) (main_call 2)
+    [ (0, 0), (1, 0), (1, 0) ] (returned (Value.int u8 (pos 42)), []) refl
+
+-- Two well-typed variants disprove safety or termination for a specific reason.
+abbrev only_safe : Claim {0, 0}
+only_safe = record {
+  always = AnyIo;
+  ensures = λ _ _. Unit {0};
+  may_panic = true;
+  total = none;
+  detaches = false;
+  limit = none;
+}
+
+abbrev terminating : Claim {0, 0}
+terminating = record only_safe { total = some usual_assumptions }
+
+abbrev pub silent : List Definition
+silent = waiting_for λ flag nothing _.
+    nothing ≔ intrinsic (atomic_store seq_cst (int u32)) [ copy flag, constant (int u32) 42 ]
+    ⨾ return (constant unit 0) ⨾ skip
+
+pub typed_silent : Valid silent
+typed_silent = intro silent refl refl refl
+
+pub lost_wake : ¬ (IsCorrect (program silent) 2 terminating)
+lost_wake correct =
+    never_deadlocks (program silent) 2 terminating correct refl
+      (may_deadlock (program silent) (main_call 2) [ (0, 50), (1, 50) ] refl)
+
+abbrev pub races : List Definition
+races = waiting_for λ flag _ _.
+    store (at flag (int u32)) (constant (int u32) 42)
+    ⨾ return (constant unit 0) ⨾ skip
+
+pub typed_races : Valid races
+typed_races = intro races refl refl refl
+
+pub data_race : ¬ (IsCorrect (program races) 2 only_safe)
+data_race correct =
+    bad_ending correct faulted []
+      (by_running (program races) (no_scripts (program races)) (main_call 2)
+        [ (0, 0), (1, 0) ] (faulted, []) refl)
+      λ never. never.lower

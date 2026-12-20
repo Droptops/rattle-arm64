@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Interpret exactly one postcondition on the entry point. Match the clause
+-- from the upstream AST, not a substring of the source or an observed result.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌+◌
+from Rattle.syntax.specs.Ast use Ast, Sort
+from RattleArm use frontend
+from RattleReference.Names.Items use item
+from RattleReference.Program.Crates use main_id
+from RattleReference.Prelude use
+    Bool, Text, accepted, refused, [], false, true, none, pure, text, same_text,
+    ◌&&◌, ◌++◌, ◌>>=◌, ◌∷◌
+from native.Bool use ltb
+
+abbrev digit : ℕ → ℕ
+digit n = 48 + (n % 10)
+
+abbrev decimal : ℕ → Text
+decimal n = elim (ltb n 10) [
+  | true ↦ [ digit n ]
+  | false ↦ elim (ltb n 100) [
+    | true ↦ [ digit (n / 10), digit n ]
+    | false ↦ [ digit (n / 100), digit (n / 10), digit n ]
+  ]
+]
+
+abbrev matches : ℕ → Ast Sort.declaration → Bool
+matches n (Ast.function_item none _ Ast.nil Ast.nil _ Ast.nil
+    (Ast.cons (Ast.contract_clause word false none term) Ast.nil) _) =
+    ltb n 256 && same_text word (text "ensures")
+      && same_text term (text "{ result " ++ [ 226, 137, 161, 32 ] ++ decimal n ++ text " }")
+matches _ _ = false
+
+abbrev pub claims : Text → ℕ → Bool
+claims source n = elim ((frontend source >>= λ p. main_id p >>= λ id.
+    pure (item p.items id).syntax) tt) [
+  | accepted (decl, _) ↦ matches n decl
+  | refused _ ↦ false
+]

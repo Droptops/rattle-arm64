@@ -1,0 +1,23 @@
+fn worker(p: u64) -> u64 {
+    rt_atomic_fetch_add(p, 8, 1)
+}
+
+fn main() -> u8 {
+    let n = sys_getpid() / 64 % 64 + 1;
+    let p = rt_alloc(8 + n * 8, 8);
+    if p == 0 { return 1; }
+    let mut i = 0u64;
+    while i < n {
+        let t = rt_spawn(0, p);
+        if t == 0 { break; }
+        i = i + 1;
+        rt_store(p + i * 8, 8, t);
+    }
+    while i != 0 {
+        rt_join(rt_load(p + i * 8, 8));
+        i = i - 1;
+    }
+    let total = rt_atomic_load(p, 8);
+    rt_free(p);
+    if total == n { 42 } else { 2 }
+}

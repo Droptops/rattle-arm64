@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Additional pinned words reached on the alternative paths.
+use GlibcJoin.Image as I
+use GlibcJoin.Machine as M
+use PthreadRace.ExtraImage as X
+from Prim.Native.Nat use ℕ, suc, zero, bit_and, bit_or, ◌+◌, ◌-◌, ◌%◌, ◌/◌
+from native.Bool use eqb
+from std.Bool use cond, ◌||◌
+
+abbrev step : M.CPU → M.CPU
+step c =
+    let x = X.fetch c.pc in
+    let w = cond (eqb x 0) (I.fetch c.pc) x in
+    let r = w % 32 in
+    let a = c.reg (w / 32 % 32) in
+    let b = c.reg (w / 65536 % 32) in
+    let addr = (a + b) % M.D in
+    let next = M.jump c (c.pc + 4) in
+    cond (eqb w 0x4b0103e1) (M.put next 1 ((M.U - (b % M.U)) % M.U))
+    (cond (eqb w 0xb8226861 || eqb w 0xb8206822 || eqb w 0xb8356ad8)
+        (M.store next addr (c.reg r % M.U))
+    (cond (eqb w 0xb8606822 || eqb w 0xb8756ac1 || eqb w 0xb8606820)
+        (M.put next r (c.ram addr % M.U))
+    (cond (eqb w 0x2a010042) (M.put next r (bit_or a b % M.U))
+    (cond (eqb w 0x927cec21) (M.put next r (bit_and a 0xfffffffffffffff0))
+    (cond (eqb w 0x0a010000) (M.put next r (bit_and a b % M.U))
+    (cond (eqb w 0x721e0c1f) (record next { equal = eqb (bit_and a 60) 0 })
+    (cond (eqb w 0x3101ba7f || eqb w 0x31012e7f)
+       (record next { equal = eqb ((a + (w / 1024 % 4096)) % M.U) 0 })
+       (M.execute next c.pc w))))))))
+
+abbrev pub run : ℕ → M.CPU → M.CPU
+run zero c = c
+run (suc k) c = elim c.status [
+  | M.live ↦ run k (step c)
+  | _ ↦ c
+]

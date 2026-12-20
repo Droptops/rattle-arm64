@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- In the upstream resource accounting, every spawn attempt allows one
+-- unmapping. This permits the one explicit cleanup by a joining parent.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use
+    Explains, MayAsk, Snapshot, Source, all_asks
+from RattleBehavior.Budget use RuntimeConfig, Usage, asks, mapped_bytes, new_threads, unmappings,
+    usage, usage_after
+from RattleDenotation.Operations use spawn, on_world, plain, remap_pages
+from RattleLanguage.MemoryOp use map_pages, unmap_pages
+from RattleDenotation.Program use Program
+from RattleMachine.Fairness use Run, mover
+from RattleMachine.Machine use State, halted, running
+from RattleMachine.Thread use Thread, at_node
+from RattleTrees.Node use op
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use Option, some, none
+
+abbrev Fits : Usage → Type 0
+Fits used = used new_threads ≤ used unmappings
+
+mod _ (cfg : RuntimeConfig) where
+  single : (t : Thread) → Fits (asks cfg t)
+  single (at_node (op (inl (spawn _ _)) _) _) = omega
+  single (at_node (op (inl (on_world (plain (map_pages _)))) _) _) = omega
+  single (at_node (op (inl (on_world (plain (unmap_pages _ _)))) _) _) = omega
+  single (at_node (op (inl (on_world (remap_pages _ _ _))) _) _) = omega
+  single _ = omega
+
+  combined : (t : Thread) (x : Bool) → (y : Usage) → Fits y
+      → Fits (λ r. cond x 0 (asks cfg t r) + y r)
+  combined t true y h = omega only h
+  combined t false y h = omega only (single t, h)
+
+  awake : (sleeps : ℕ → Bool) (threads : List Thread)
+      → Fits (all_asks cfg sleeps threads)
+  awake _ [] = omega
+  awake sleeps (first ∷ rest) = combined first (sleeps 0) (all_asks cfg (λ i. sleeps (suc i)) rest) (awake (λ i. sleeps (suc i)) rest)
+
+  one_step : (who : Option (ℕ × Thread)) (used : Usage) → Fits used → Fits (usage_after cfg who used)
+  one_step none used h = h
+  one_step (some (_, thread)) used h = omega only (h, single thread)
+
+  prefix : {p : Program} (run : Run p) (t : ℕ) → Fits (usage cfg run t)
+  prefix run zero = omega
+  prefix run (suc t) = one_step (mover (run.step t)) (usage cfg run t) (prefix run t)
+
+abbrev extra : Usage → Usage
+extra earlier unmappings = 1
+extra earlier r = earlier r
+
+room : (cfg : RuntimeConfig) (state : State) (used asked : Usage)
+    → Fits used → MayAsk cfg state used asked → 0 < asked new_threads
+    → MayAsk cfg state used (extra asked)
+room _ (halted _ _) _ _ _ _ _ = tt
+room cfg (running threads world) used asked covered bound positive = elim [
+  | mapped_bytes ↦ bound mapped_bytes
+  | new_threads ↦ bound new_threads
+  | unmappings ↦ omega only (covered, bound new_threads, positive,
+        awake cfg (RattleMachine.Machine.is_asleep world) threads)
+]
+
+abbrev pub with_cleanup : Bool → Snapshot → Snapshot
+with_cleanup false s = s
+with_cleanup true s = record s {
+    ledger = record s.ledger { asked = extra s.ledger.asked };
+  }
+
+abbrev pub Possible : Bool → Snapshot → Type 0
+Possible false _ = Unit
+Possible true s = 0 < s.ledger.asked new_threads
+
+pub lift : (src : Source) (run : Run src.program) (t : ℕ) (s : Snapshot) (done : Bool)
+    → Possible done s → Explains src run t s → Explains src run t (with_cleanup done s)
+lift _ _ _ _ false _ why = why
+lift src run t s true ok why = (why.0,
+    room src.config (run.state t) (usage src.config run t) s.ledger.asked
+      (prefix src.config run t) why.1 ok,
+    why.2, why.3)

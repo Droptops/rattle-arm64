@@ -1,0 +1,9 @@
+AArch64 ADD_DIRTY
+{
+ x=7; 0:X6=x;
+}
+ P0                  ;
+ MOV W1,#42          ;
+ LDADDAL W1,W0,[X6]  ;
+
+exists (0:X0=7 /\ [x]=49)

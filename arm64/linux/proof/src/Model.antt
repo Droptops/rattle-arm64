@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Check a complete, closed MIR crate with the Linux capabilities enabled.
+from RattleArmProof.Typed use code, headers, is_code, limits
+from RattleArmLinux use arm64
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Typed use
+    CrateIsTyped, HeadersAgree, ProgramIsTyped, next_crate, no_crates
+from RattleGuarantees.Verified use LoadsAlone
+from RattleLanguage.Options use all
+from RattleLanguage.Target use Target
+from RattleLinux.SystemCalls use linux_calls
+from RattleMachine.Statics use Placement
+from RattleReference.Encoding.BuiltIn use Definition
+from native.Nat use zero-lt-suc
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub target : Target
+target = arm64
+
+abbrev pub program : List Definition → Program
+program defs = link target limits linux_calls [ code defs ]
+
+-- No statics and no loader input, so these functions never place a value.
+abbrev pub blank : Placement target
+blank = record {
+  of_static = λ _. 0;
+  of_nans = λ _. 0;
+  of_function = λ _ _. (0, zero-lt-suc _);
+  of_table = λ _ _. (0, zero-lt-suc _);
+}
+
+pub record Valid (defs : List Definition) : Type 0 where
+  pub covered : all is_code defs ≡ true
+  pub typed : ProgramIsTyped target limits [] [ code defs ]
+  pub loads : LoadsAlone (program defs)
+
+abbrev pub intro : (defs : List Definition)
+    → all is_code defs ≡ true
+    → (checked : CrateIsTyped target limits (code defs) (headers defs))
+    → HeadersAgree {target = target} {limits = limits} [] (next_crate (code defs) (headers defs) checked no_crates)
+    → Valid defs
+intro defs covered checked agrees = record {
+  covered = covered;
+  typed = record { each = next_crate (code defs) (headers defs) checked no_crates; agree = agrees };
+  loads = (blank, [], refl);
+}

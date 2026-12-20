@@ -1,0 +1,9 @@
+{
+  "name": "ArmProjection",
+  "mounts": {
+    "GeneralMemory": "../../general/memory",
+    "std": "../../../antt/lib",
+    "native": "../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A finite invariant supplied by the producer and checked by conversion
+-- against the instruction semantics. The graph is never the machine.
+from Prim.Native.Nat use ℕ, suc, zero
+use A64Threads.Machine as M
+from A64Threads.Machine use
+    Action, Side, Stage, State, Status, active, boot, cloned, exited,
+    issue, mapped, reader, writer
+use RattleThreadFair.Observation as O
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use some, none
+from std.Path use ◌≡◌
+
+pub data Agent : Type 0 where
+  thread : Side → Agent
+  propagation : Agent
+
+abbrev pub enabled : State → Agent → Bool
+enabled s (thread side) = M.runnable s side
+enabled s propagation = M.running s && not (eqb s.visible s.memory)
+
+pub record Node : Type 0 where
+  pub machine : State
+  pub fuel : ℕ
+  pub focus : Agent
+
+abbrev pub selected : Action → Agent → Bool
+selected (issue reader) (thread reader) = true
+selected (issue writer) (thread writer) = true
+selected M.publish propagation = true
+selected _ _ = false
+
+abbrev pub view : State → Stage × Status
+view s = (s.stage, s.status)
+
+abbrev pub expected : ℕ → O.Outcome → ℕ → Stage × Status
+expected _ _ zero = (boot, active)
+expected _ _ (suc zero) = (mapped, active)
+expected _ _ (suc (suc zero)) = (cloned, active)
+expected _ O.refused _ = (mapped, exited 1)
+expected _ O.denied _ = (cloned, exited 2)
+expected k O.success _ = (cloned, exited k)
+
+-- Check the single-writer invariant explicitly at each release operation.
+-- The child also carries zero in W0, CASAL's expected register.
+abbrev pub zero_old : List ℕ → State → Bool
+zero_old code s = elim s.child [
+  | none ↦ true
+  | some c ↦ let w = M.fetch code c in
+      cond (M.release w) (eqb s.memory 0 && M.expects_zero c) true
+]
+
+pub record Valid (code : List ℕ) (k : ℕ) (result : O.Outcome) (x : Node) : Type 0 where
+  pub safe : M.defined x.machine ≡ true
+  pub subset : M.subset code result x.machine ≡ true
+  pub rights : M.authorized code result x.machine ≡ true
+  pub waits : M.waits result x.machine ≡ true
+  pub first_write : zero_old code x.machine ≡ true
+  pub observation : view x.machine ≡ expected k result (M.level x.machine)
+  pub enabled : cond (M.running x.machine) (enabled x.machine x.focus) true ≡ true
+  pub finished : cond (M.running x.machine) true (eqb (M.level x.machine) 3) ≡ true
+
+-- Every move either costs fuel, is already terminal, or preserves both
+-- fuel and a runnable choice that it did not serve. Thus a parent looping
+-- after an interrupt cannot hide an unscheduled writer in a fair run.
+abbrev pub Descent : Node → Action → Node → Type 0
+Descent x a y =
+    (ltb y.fuel x.fuel ≡ true) ⊎ ((M.running x.machine ≡ false) ⊎
+      ((y.fuel ≡ x.fuel) × (y.focus ≡ x.focus) × (selected a x.focus ≡ false)))
+
+pub record Edge (code : List ℕ) (result : O.Outcome) (x : Node) (a : Action) (y : Node)
+    : Type 0 where
+  pub step : M.step code result x.machine a ≡ y.machine
+  pub order : leb (M.level x.machine) (M.level y.machine) ≡ true
+  pub decrease : Descent x a y
+
+pub record Graph (code : List ℕ) (k : ℕ) (result : O.Outcome) : Type 1 where
+  pub Id : Type 0
+  pub row : Id → Node
+  pub root : Id
+  pub start : (row root).machine ≡ M.initial
+  pub valid : (i : Id) → Valid code k result (row i)
+  pub advance : (i : Id) (a : Action) → (j : Id) × Edge code result (row i) a (row j)

@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Nonvacuity and counterexamples for the projected axioms.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌
+use ManyCoherence.Relations as R
+from ManyCoherence.Cat use
+    Trace, Event, parent, amo, write, Conditions, width, no_intervening,
+    hazard, compose, read_parent, rmw, read_from, coherence
+from native.Nat use mod-eq_of_lt
+from std.Path use refl, sym, ◌∙◌
+
+-- Any monotone finite choice of parent observations has a witness.
+-- No dependence on a concrete number of reads or writes.
+abbrev pub linear : ℕ → ℕ → (ℕ → ℕ) → Trace
+linear w r f = record {
+    writers = w; loads = r; owner = λ x. x; selected = f; source = λ x. x; value = λ x. x;
+}
+
+abbrev stamp : (ℕ → ℕ) → Event → ℕ
+stamp _ (write i) = i + i
+stamp _ (amo i) = suc (i + i)
+stamp f (parent i) = suc (f i + f i)
+
+mod _ (w r : ℕ) (f : ℕ → ℕ)
+    (bounded : (i : ℕ) → i < r → f i ≤ w)
+    (monotone : (i j : ℕ) → i < j → j < r → f i ≤ f j) where
+  increases : {x y : Event} → R.OB (linear w r f) x y → stamp f x < stamp f y
+  increases (R.aob (R.fetch i) k edge) = omega only edge.1
+  increases (R.aob (R.load _) _ bad) = absurd bad
+  increases (R.rfe k (R.fetch i) edge _) = omega only edge.1
+  increases (R.rfe k (R.load i) edge _) = omega only edge.1
+  increases (R.co_ext _ _ edge _) = omega only edge.0
+  increases (R.fre (R.fetch i) k (v, edge, co) _) = omega only (edge.1, co.0)
+  increases (R.fre (R.load i) k (v, edge, co) _) = omega only (edge.1, co.0)
+  increases (R.hazard (R.fetch _) _ _ bad _ _) = absurd bad
+  increases (R.hazard (R.load _) (R.fetch _) _ bad _ _) = absurd bad
+  increases (R.hazard (R.load i) (R.load j) k po (v, edge, co) _) =
+      omega only (monotone i j po.0 po.1, edge.1, co.0)
+  increases (R.trans a b) = omega only (increases a, increases b)
+
+  no_self : (x : R.Read) (k : ℕ) → R.rmw (linear w r f) x k → R.rf (linear w r f) k x → ⊥
+  no_self (R.fetch i) k a b = omega only (a.1, b.1)
+  no_self (R.load _) _ bad _ = bad
+
+  atomic : (x : R.Read) (k : ℕ) → R.rmw (linear w r f) x k → R.split (linear w r f) x k
+      → R.internal (linear w r f) x k
+  atomic (R.fetch i) k edge (mid, (v, src, after), before) =
+      absurd (omega only (edge.1, src.1, after.0, before.0))
+  atomic (R.load _) _ bad _ = absurd bad
+
+  pub relations : R.Axioms (linear w r f)
+  relations = record {
+      external = λ _ bad. omega only (increases bad); coRW = no_self; atomic = atomic;
+  }
+
+  pub shape : (n : ℕ) → w ≤ n → n < width → R.Shape n (linear w r f)
+  shape n count small = record {
+      count = count; small = small; unique = λ _ _ _ _ _ _ eq. eq;
+      source_in = λ i lt. omega only lt; selected_in = bounded;
+      initial = refl;
+      update = λ i lt. sym (mod-eq_of_lt (omega only (count, small, lt)) ∙ omega);
+  }
+
+  pub witness : (n : ℕ) → w ≤ n → n < width → Conditions n (linear w r f)
+  witness n count small = R.project n (linear w r f) (shape n count small) relations
+
+-- A parent may initially read zero, jump to rank 7, then read
+-- the same value again. This checks the memory projection only.
+abbrev jump : ℕ → ℕ
+jump zero = 0
+jump (suc _) = 7
+
+low : (i : ℕ) → i < 3 → jump i ≤ 7
+low zero _ = omega
+low (suc _) _ = omega
+
+up : (i j : ℕ) → i < j → j < 3 → jump i ≤ jump j
+up zero _ _ _ = omega
+up (suc _) zero lt _ = absurd (omega only lt)
+up (suc _) (suc _) _ _ = omega
+
+pub stale_jump : Conditions 7 (linear 7 3 jump)
+stale_jump = witness 7 3 jump low up 7 omega omega
+
+-- Each refutation uses the particular Arm requirement under test
+-- directly, independent of any inconsistent modular update choice.
+abbrev pub self : Trace
+self = record (linear 1 0 (λ _. 0)) { source = λ _. 1 }
+
+pub excludes_self : Conditions 1 self → ⊥
+excludes_self c = c.coRW 0 omega refl
+
+abbrev pub future : Trace
+future = record (linear 2 0 (λ _. 0)) { source = λ _. 2 }
+
+pub excludes_future : Conditions 2 future → ⊥
+excludes_future c = c.external (amo 0) (compose (rmw 0 omega)
+    (compose (coherence 1 2 omega omega omega)
+      (read_from 0 omega omega omega (λ eq. omega only eq))))
+
+abbrev pub lost : Trace
+lost = record (linear 2 0 (λ _. 0)) { source = λ _. 0; value = one }
+  where
+    one : ℕ → ℕ
+    one zero = 0
+    one (suc _) = 1
+
+pub excludes_lost : Conditions 2 lost → ⊥
+excludes_lost c = no_intervening 2 lost c 1 1 omega omega omega
+
+abbrev down : ℕ → ℕ
+down zero = 1
+down (suc _) = 0
+
+pub excludes_regression : Conditions 1 (linear 1 2 down) → ⊥
+excludes_regression c = c.external (parent 0)
+    (compose (hazard 0 1 1 omega omega omega omega) (read_parent 0 omega omega omega))
+
+pub excludes_wrap : Conditions width (linear width 0 (λ _. 0)) → ⊥
+excludes_wrap c = omega only c.small

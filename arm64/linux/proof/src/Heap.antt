@@ -1,0 +1,164 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A single fallible mapping. On success store and read one byte and
+-- leave the mapping live until process exit. On refusal return 1.
+-- Adapted from RattleContractsTests.Memory.Remapped.
+from RattleArmProof.Linux use defaults
+from RattleArmProof.Fair use source
+use RattleArmProof.Safety as Safety
+from RattleBehavior.Behavior use IsSafe
+from std.Logic use inl, inr, ◌⊎◌
+from RattleArmLinuxProof.Model use Valid, intro, program
+from RattleArmLinuxProof.Link use uses, Verified, checked, spec
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from RattleLanguage.MemoryOp use MemoryOp
+use RattleDenotation.Operations as Operations
+from RattleDescriptions.Program use MainClauses, without_io
+from RattleDescriptions.Linking.Main use main_function
+from RattleOwnership.Model use number
+from RattleSep.Obtaining use learn
+from RattleStatements.Goal {0} use Goal
+from RattleStatements.Proofs.Calls {0} use goal_contract
+from RattleStatements.Proofs.HostFacts {0} use host_mapping
+from RattleTypes.Builtin.Owned {0} use scalar_in
+from RattleTypes.Observing use observed_possible, observed_always
+from RattleMachine.Machine use MayEnd, returned
+from RattleMachineTests.Run use by_running, heap_is_full
+from RattleMachineTests.Script use no_scripts
+from RattleDenotation.Platform use map_refused
+from RattleGuarantees.Guarantee use main_call
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌
+from RattleAssertions.Assertion {0} use Resources, ◌⊢◌
+from RattleContracts.Steps {0, 0} use implementing, leaving
+from RattleIntegers.Integer use magnitude, pos
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Syntax use
+    Function, Ty, addr, arm, constant, copy, intrinsic, load,
+    map_pages, otherwise, raw_pointer, return, skip, store, switch, u8, usize,
+    ◌⨾◌ as ◌⨟◌
+from RattleLanguage.Target use address_space
+from RattleLanguage.Value use Value, Pointer
+from RattleMachineTests.Build use at, fn, word, ◌≔◌
+from RattleOwnership.Place {0} use raw_bytes, room
+from RattleOwnership.Setting {0} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use IsPlace, int_type, layout_for
+from RattleSep.Operations.Allocation {0} use Placed, map_pages_rule
+from RattleSep.Places.Laws {0} use raw_bytes_of, raw_room
+from RattleSep.Places.Typing use int_typed, layout_is, raw_pointer_typed
+from RattleSep.Statements.Accesses {0} use loading, storing
+from RattleSep.Statements.Effects {0} use maps_pages, performing
+from RattleSep.Statements.Known use nothing_known
+from RattleSep.Statements.Scalars use space_at_least
+from RattleSep.Statements.Steps {0} use assigning, comparing, receiving, returning
+from RattleSpecs.Contract {0} use the_logic
+from RattleSpecs.Proofs.SepAssertion {0} use add_emp, along, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing
+from RattleSpecs.Proofs.SepScript {0} use have, ◌>>=◌, ◌>>◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+abbrev pub post : MainClauses {0, 0}
+post = without_io λ _ result. (result ≡ 1) ⊎ (result ≡ 7)
+
+abbrev pub a_byte : ℕ → Value
+a_byte n = Value.int u8 (pos n)
+
+abbrev byte : Ty
+byte = Ty.int u8
+
+abbrev pub main : Function
+main = fn [] byte [ raw_pointer, usize, byte ] λ old n result.
+    old ≔ intrinsic map_pages [ word 1 ]
+    ⨟ n ≔ intrinsic addr [ copy old ]
+    ⨟ switch (copy n) (arm [ 0 ] (return (constant byte 1) ⨟ skip) (otherwise skip))
+    ⨟ store (at old byte) (constant byte 7)
+    ⨟ result ≔ load (at old byte)
+    ⨟ return (copy result)
+    ⨟ skip
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  byte_layout : int_layout S.declarations.target u8 ≡ layout_for (int_type u8)
+  byte_layout = sym (layout_is (int_type u8) (int_layout S.declarations.target u8) refl)
+
+  is_place : {align : ℕ} (p : Pointer) (size : ℕ)
+      → 0 < size
+      → Placed p size align
+      → IsPlace (int_type u8) p
+  is_place p _ positive placed =
+      let inside = placed.fits in
+      record {
+        valid_target = S.valid_target;
+        has_layout = (int_typed u8 (pos 7) refl).has_layout;
+        aligned = subst (λ (l : Layout). p.address % l.align ≡ 0) byte_layout omega;
+        not_null = placed.not_null;
+        in_space =
+            subst (λ (l : Layout). p.address + l.size < address_space S.declarations.target)
+              byte_layout omega;
+      }
+
+  as_room : (p : Pointer) → IsPlace (int_type u8) p → raw_bytes p 1 ⊢ room (int_type u8) p
+  as_room p place = along (λ (l : Layout). raw_bytes p l.size) byte_layout ⨾ raw_room place
+
+  meets : Goal uses main (main_function (spec 2 post) 0) none
+  meets G B g facts _ _ =
+      let instance mapping = host_mapping facts.0.lower in
+      implementing main [] (goal_contract (main_function (spec 2 post) 0) none B g)
+          nothing_known refl refl λ _ τ t _ _. do
+        allowed ← learn [ "pre" ] (second _ ⨾ observed_possible _)
+        let instance can_map = allowed.1.2 (Operations.on_memory (MemoryOp.map_pages 1)) tt
+        let space = space_at_least S.declarations.target
+        performing [] "pages" refl maps_pages (map_pages_rule 1) (elim [
+          | none ↦ do
+            receiving refl refl (raw_pointer_typed _ omega)
+            assigning refl
+            comparing refl
+              (λ _. do
+                returning refl
+                leaving [] refl (choosing _ (number 1)
+                  (add_emp ⨾ mono (scalar_in ⦃B = G.runtime.builtins⦄ byte (a_byte 1))
+                    (observed_always λ _. record { lower = inl refl }))))
+              λ differs. absurd (differs refl)
+          | some old ↦ do
+            placed ← obtain "pages" itself
+            receiving refl refl (raw_pointer_typed old (omega placed.fits))
+            assigning refl
+            _ ← comparing refl λ is_null.
+                let at_zero : old.address ≡ 0 = ap magnitude is_null in
+                absurd (omega only (at_zero, placed.not_null))
+            have [ "pages" ] [ "byte", "mapping" ] itself
+            have [ "byte" ] [ "byte" ]
+                (raw_bytes_of _ _ _ (λ _ _. refl) ⨾ as_room old (is_place old 1 omega placed))
+            storing "byte" refl itself
+            loading _ _ "byte" refl itself
+            returning refl
+            leaving [] refl (choosing _ (number 7)
+              (add_emp ⨾ mono (scalar_in ⦃B = G.runtime.builtins⦄ byte (a_byte 7))
+                (observed_always λ _. record { lower = inr refl })))
+        ])
+
+abbrev pub defs : List Definition
+defs = [ of_code 2 main ]
+
+pub valid : Valid defs
+valid = intro defs refl refl refl
+
+pub verified : Verified defs 2 post
+verified = checked main post (λ R S. meets ⦃R = R⦄ ⦃S = S⦄) valid
+
+abbrev pub moved : MayEnd (program defs) (main_call 2) (returned (a_byte 7)) []
+moved = by_running (program defs) (no_scripts (program defs)) (main_call 2)
+    [] (returned (a_byte 7), []) refl
+
+abbrev pub refused : MayEnd (program defs) (main_call 2) (returned (a_byte 1)) [ map_refused 1 ]
+refused = by_running (program defs) (no_scripts (program defs)) (main_call 2)
+    [ (0, heap_is_full) ] (returned (a_byte 1), [ map_refused 1 ]) refl
+
+pub safe : IsSafe (source (program defs) 2 defaults)
+safe =
+    Safety.safe (program defs) 2 defaults refl
+      (verified.correct.given verified.correct.starts.0 verified.correct.starts.1)

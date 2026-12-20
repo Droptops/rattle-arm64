@@ -1,0 +1,11 @@
+{
+  "name": "RattleArm",
+  "mounts": {
+    "RattleReference": "../../rattle/reference",
+    "RattleTypeCheck": "../../rattle/logic/guarantees/typecheck",
+    "RattleLanguage": "../../rattle/logic/semantics/language",
+    "native": "../../antt/lib/native",
+    "std": "../../antt/lib"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

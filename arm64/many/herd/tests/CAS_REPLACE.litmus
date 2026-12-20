@@ -1,0 +1,10 @@
+AArch64 CAS_REPLACE
+{
+ x=7; 0:X6=x;
+}
+ P0                  ;
+ MOV W0,#7           ;
+ MOV W1,#42          ;
+ CASAL W0,W1,[X6]    ;
+
+exists (0:X0=7 /\ [x]=42)

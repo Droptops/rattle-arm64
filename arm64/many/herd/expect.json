@@ -1,0 +1,218 @@
+{
+  "guide/SB": [
+    "Sometimes",
+    "Never"
+  ],
+  "guide/LB": [
+    "Sometimes",
+    "Never"
+  ],
+  "guide/MP": [
+    "Sometimes",
+    "Never"
+  ],
+  "guide/IRIW": [
+    "Sometimes",
+    "Never"
+  ],
+  "guide/WRC": [
+    "Sometimes",
+    "Never"
+  ],
+  "guide/2+2w": [
+    "Sometimes",
+    "Never"
+  ],
+  "guide/IRIW+dmb.lds": [
+    "Never",
+    "Never"
+  ],
+  "guide/WRC+rel+addr": [
+    "Never",
+    "Never"
+  ],
+  "guide/coRR": [
+    "Never",
+    "Never"
+  ],
+  "guide/coWR": [
+    "Never",
+    "Never"
+  ],
+  "guide/coWW": [
+    "Never",
+    "Never"
+  ],
+  "guide/coRW1": [
+    "Never",
+    "Never"
+  ],
+  "guide/coRW2": [
+    "Never",
+    "Never"
+  ],
+  "guide/rmw-cas": [
+    "Never",
+    "Never"
+  ],
+  "guide/rmw-ldxr-stxr": [
+    "Never",
+    "Never"
+  ],
+  "tests/SB_DMB": [
+    "Never",
+    "Never"
+  ],
+  "tests/SB_RELAQ": [
+    "Never",
+    "Never"
+  ],
+  "tests/LB_DMB": [
+    "Never",
+    "Never"
+  ],
+  "tests/LB_ADDR": [
+    "Never",
+    "Never"
+  ],
+  "tests/MP_STLR_LDAR": [
+    "Never",
+    "Never"
+  ],
+  "tests/MP_STLR_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_LDADDAL_LDAR": [
+    "Never",
+    "Never"
+  ],
+  "tests/MP_LDADDAL_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_SWPAL_LDAR": [
+    "Never",
+    "Never"
+  ],
+  "tests/MP_SWPAL_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_CASAL_LDAR": [
+    "Never",
+    "Never"
+  ],
+  "tests/MP_CASAL_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_STR_LDAR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_STR_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_LDADD_LDAR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_LDADD_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_SWP_LDAR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_SWP_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_CAS_LDAR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/MP_CAS_LDR": [
+    "Sometimes",
+    "Never"
+  ],
+  "tests/ADD_BOTH_ZERO": [
+    "Never",
+    "Never"
+  ],
+  "tests/ADD_FIRST_0": [
+    "Sometimes",
+    "Sometimes"
+  ],
+  "tests/ADD_FIRST_1": [
+    "Sometimes",
+    "Sometimes"
+  ],
+  "tests/ADD_BAD_FINAL": [
+    "Never",
+    "Never"
+  ],
+  "tests/SWAP_BOTH_ZERO": [
+    "Never",
+    "Never"
+  ],
+  "tests/SWAP_FIRST_0": [
+    "Sometimes",
+    "Sometimes"
+  ],
+  "tests/SWAP_FIRST_1": [
+    "Sometimes",
+    "Sometimes"
+  ],
+  "tests/SWAP_BAD_FINAL": [
+    "Never",
+    "Never"
+  ],
+  "tests/CAS_BOTH_ZERO": [
+    "Never",
+    "Never"
+  ],
+  "tests/CAS_FIRST_0": [
+    "Sometimes",
+    "Sometimes"
+  ],
+  "tests/CAS_FIRST_1": [
+    "Sometimes",
+    "Sometimes"
+  ],
+  "tests/CAS_BAD_FINAL": [
+    "Never",
+    "Never"
+  ],
+  "tests/CAS_MISMATCH": [
+    "Always",
+    "Always"
+  ],
+  "tests/CAS_REPLACE": [
+    "Always",
+    "Always"
+  ],
+  "tests/SWAP_DIRTY": [
+    "Always",
+    "Always"
+  ],
+  "tests/ADD_DIRTY": [
+    "Always",
+    "Always"
+  ],
+  "tests/ADD_WRAP": [
+    "Always",
+    "Always"
+  ],
+  "tests/UNLOCKED_LOST": [
+    "Sometimes",
+    "Sometimes"
+  ],
+  "tests/DOUBLE_OBSERVER": [
+    "Never",
+    "Never"
+  ]
+}

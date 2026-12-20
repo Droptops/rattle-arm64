@@ -1,0 +1,194 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Local conditions for the counted-worker program. Resource arithmetic
+-- adapted from RattleManyFair.Bridge. Use only concrete MIR step witnesses
+-- and the target machine invariant, without taking a prefix or an
+-- explanation from the earlier certificate.
+use ManyArm.Observation as A
+use ManyArm.Schedule as S
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleArmProof.Fair use blank
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use
+    Explains, HangingCalls, Ledger, MayAsk, Shows, Snapshot, StartsIn, at_most, has_returned,
+    is_running, refusals_in, running, takes_at_most
+from RattleBehavior.Budget use Usage, usage
+from RattleDenotation.Platform use calls_in
+from RattleMachine.Fairness use in_calls, is_runnable
+from RattleMachine.Machine use State, halted
+from RattleManyFair.Bridge use
+    Extension, Plain, Visible, Witness, active, done, extend, last_state, src
+from RattleManyFair.Budget use bound, room
+from RattleManyFair.Observation use
+    Outcome, admissible, attempts, canonical, denied, final, refused, snapshot, stop, success
+from RattleManyMir.Program use program_at
+use RattleRefinement.Local as L
+use RattleRefinement.Windows as W
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use Bool, cond, false
+from std.List use []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev seen : Ledger → Snapshot
+seen ledger = record { status = running; trace = []; ledger = ledger }
+
+observable : (s : State) (used : Usage) (ledger : Ledger)
+    → Plain s
+    → MayAsk defaults s used ledger.asked
+    → Visible s used (seen ledger)
+observable (halted _ _) _ _ never _ = absurd never
+observable (RattleMachine.Machine.running threads world) _ ledger same used =
+    (subst (λ events. Shows (RattleMachine.Machine.running threads world) running (calls_in events))
+        same is_running,
+      used,
+      λ has_size.
+        subst (λ events. refusals_in has_size (λ _. false) events ≤ ledger.refused_maps has_size)
+          (sym same) omega,
+      λ most.
+        subst
+          (λ events.
+            refusals_in (at_most most) (takes_at_most defaults most) events
+            ≤ ledger.refused_maps (at_most most) + ledger.refused_threads)
+          (sym same) omega)
+
+initial : (s : State) (used : Usage) → Plain s → Visible s used (blank running)
+initial (halted _ _) _ never = absurd never
+initial (RattleMachine.Machine.running threads world) used first =
+    observable (RattleMachine.Machine.running threads world) used (blank running).ledger first
+      λ _. omega
+
+counted : (test : Bool) → 0 + cond test 1 0 ≤ 1
+counted false = omega
+counted _ = omega
+
+one_denial : (i : ℕ) → cond {A = ℕ} (ltb i (suc i)) 1 0 ≡ 1
+one_denial i = ap (λ b. cond {A = ℕ} b 1 0) ((ltb-eq-true_iff i (suc i)).1 omega)
+
+ending :
+    (n : ℕ) (result : Outcome) (used : Usage) → Visible (last_state result) used (final n result)
+ending _ refused _ = (has_returned, tt, λ _. omega, λ _. omega)
+ending _ (denied i) _ = (has_returned, tt, λ _. omega,
+    λ most. omega only (one_denial i, counted (takes_at_most defaults most 0)))
+ending _ success _ = (has_returned, tt, λ _. omega, λ _. omega)
+
+-- All mapped running prefixes may align to the same MIR state, before
+-- the last attempt. MayAsk counts the current request as well as previous
+-- ones. No refusal has occurred yet in MIR, so none is lost in the ledger.
+mod _ (n : ℕ) (result : Outcome) where
+  abbrev Where : ℕ → Type 0
+  Where level =
+      (level ≡ 0) ⊎ ((i : ℕ) × (level ≡ suc i) × (i ≤ attempts n result)) ⊎ (stop n result ≤ level)
+
+  split : (i j : ℕ) → (i ≤ j) ⊎ (j < i)
+  split _ _ = omega
+
+  abbrev locate : (level : ℕ) → Where level
+  locate zero = inl refl
+  locate (suc i) = elim (split i (attempts n result)) [
+    | inl early ↦ inr (inl (i, refl, early))
+    | inr late ↦ inr (inr (omega only late))
+  ]
+
+  mod _ (w : Witness n result) where
+    abbrev it : Extension {p = program_at n} w.path.0 (last_state result)
+    it = extend w.path.2
+
+    starts : StartsIn (src n) (it.run.state 0)
+    starts = subst (StartsIn (src n)) it.initial w.path.1
+
+    beginning : Explains (src n) it.run 0 (blank running)
+    beginning = initial (it.run.state 0) (usage defaults it.run 0) w.began
+
+    middle :
+        (i : ℕ) → i ≤ attempts n result → Explains (src n) it.run w.time (snapshot result i running)
+    middle i early =
+        let current = it.run.state w.time in
+        let used = usage defaults it.run w.time in
+        observable current used (snapshot result i running).ledger w.running_at
+          (room current used i (bound it.run w.one w.time) w.bytes (omega only (w.threads, early)))
+
+    last : (t : ℕ) → it.since ≤ t → Explains (src n) it.run t (final n result)
+    last t late =
+        subst (λ state. Visible state (usage defaults it.run t) (final n result))
+          (sym (it.settled t late)) (ending n result (usage defaults it.run t))
+
+    abbrev finish : ℕ → ℕ
+    finish _ = it.since + w.time
+
+    abbrev stamp : (t level : ℕ) → Where level → ℕ
+    stamp _ _ (inl _) = 0
+    stamp _ _ (inr (inl _)) = w.time
+    stamp t _ (inr (inr _)) = finish t
+
+    monotone : (t a b : ℕ) (x : Where a) (y : Where b) → a ≤ b → stamp t a x ≤ stamp (suc t) b y
+    monotone _ _ _ (inl _) _ _ = omega
+    monotone _ _ _ (inr (inl (_, a, _))) (inl b) le = absurd (omega only (a, b, le))
+    monotone _ _ _ (inr (inl _)) (inr (inl _)) _ = omega
+    monotone _ _ _ (inr (inl _)) (inr (inr _)) _ = omega
+    monotone _ _ _ (inr (inr late)) (inl b) le = absurd (omega only (late, b, le))
+    monotone _ _ _ (inr (inr late)) (inr (inl (_, b, early))) le =
+        absurd (omega only (late, b, early, le))
+    monotone _ _ _ (inr (inr _)) (inr (inr _)) _ = omega
+
+    matches : (t l : ℕ) (x : Where l) → Explains (src n) it.run (stamp t l x) (canonical n result l)
+    matches _ _ (inl same) =
+        subst (Explains (src n) it.run 0) (sym (ap (canonical n result) same)) beginning
+    matches _ _ (inr (inl (i, same, early))) =
+        subst (Explains (src n) it.run w.time)
+          (sym (ap (canonical n result) same ∙ active n result i early)) (middle i early)
+    matches t l (inr (inr late)) =
+        subst (Explains (src n) it.run (finish t)) (sym (done n result l late))
+          (last (finish t) omega)
+
+    reached : (t l : ℕ) (x : Where l) → stop n result ≤ l → it.since ≤ stamp t l x
+    reached _ _ (inl eq) late = absurd (omega only (eq, late))
+    reached _ _ (inr (inl (_, eq, bound))) late = absurd (omega only (eq, bound, late))
+    reached _ _ (inr (inr _)) _ = omega
+
+    mod _ (pos : 0 < n) (allowed : admissible n result) (r : S.Run) where
+      abbrev level : ℕ → ℕ
+      level = S.phase n result r
+
+      abbrev output : ℕ → Snapshot
+      output = A.behavior n result r
+
+      abbrev cut : ℕ → ℕ
+      cut t = stamp t (level t) (locate (level t))
+
+      initial_cut : cut 0 ≡ 0
+      initial_cut = refl
+
+      abbrev cuts : W.Cuts (src n) output it.run
+      cuts = record {
+        starts = starts;
+        mark = cut;
+        first = initial_cut;
+        moves = λ t.
+            monotone t (level t) (level (suc t)) (locate (level t)) (locate (level (suc t)))
+              (S.monotone n result r pos allowed t (suc t) omega);
+        local = λ t.
+            subst (Explains (src n) it.run (cut t)) (sym (A.matches n pos result allowed r t))
+              (matches t (level t) (locate (level t)));
+      }
+
+      pub diagram : L.Diagram (src n) output
+      diagram = W.diagram (src n) output it.run cuts
+
+      pub progress :
+          (hang : HangingCalls) → S.Fair n result r → S.Alive n result r → L.Progress diagram hang
+      unfolding diagram
+      progress hang fair alive =
+          let (t, late) = S.eventual n result r pos allowed alive fair in
+          let closed : (i : ℕ) → t ≤ i → it.since ≤ cut i = λ i after.
+            reached i (level i) (locate (level i))
+              (omega only (late, S.monotone n result r pos allowed t i after)) in
+          W.progress (src n) output it.run cuts hang record {
+            since = t;
+            asleep = λ p h id.
+                ap (λ s. is_runnable (in_calls hang) s id)
+                  (it.settled (W.index (src n) output it.run cuts p)
+                    (omega only (closed p.tick h)));
+            current = λ p h.
+                it.misses (W.index (src n) output it.run cuts p) (omega only (closed p.tick h));
+          }

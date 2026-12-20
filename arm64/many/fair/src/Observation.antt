@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The index of a denied spawn counts earlier successful children.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleArmProof.Fair use blank
+from RattleBehavior.Behavior use Snapshot, Status, exited, running
+from RattleBehavior.Budget use Usage, mapped_bytes, new_threads
+from RattleLinuxDescriptors.Table use Descriptors, IsRunFrom, stops
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.List use []
+
+pub data Outcome : Type 0 where
+  refused : Outcome
+  denied : ℕ → Outcome
+  success : Outcome
+
+abbrev pub admissible : ℕ → Outcome → Type 0
+admissible n (denied i) = i < n
+admissible _ _ = Unit
+
+abbrev pub value : Outcome → ℕ
+value refused = 1
+value (denied _) = 2
+value success = 42
+
+abbrev pub attempts : ℕ → Outcome → ℕ
+attempts _ refused = 0
+attempts _ (denied i) = suc i
+attempts n success = n
+
+abbrev pub stop : ℕ → Outcome → ℕ
+stop n result = attempts n result + 2
+
+abbrev pub asked : ℕ → Usage
+asked _ mapped_bytes = 4096
+asked i new_threads = i
+asked _ _ = 0
+
+abbrev pub no_map : Outcome → (ℕ → Bool) → ℕ
+no_map refused has_size = cond (has_size 4096) 1 0
+no_map _ _ = 0
+
+abbrev pub no_thread : Outcome → ℕ → ℕ
+no_thread (denied before) i = cond (ltb before i) 1 0
+no_thread _ _ = 0
+
+abbrev pub snapshot : Outcome → ℕ → Status → Snapshot
+snapshot result i status = record {
+  status = status;
+  trace = [];
+  ledger = record {
+    asked = asked i;
+    refused_maps = no_map result;
+    refused_threads = no_thread result i;
+  };
+}
+
+abbrev pub final : ℕ → Outcome → Snapshot
+final n result = snapshot result (attempts n result) (exited (value result))
+
+abbrev pub canonical : ℕ → Outcome → ℕ → Snapshot
+canonical _ _ zero = blank running
+canonical n result (suc i) =
+    cond (ltb (attempts n result) i) (final n result) (snapshot result i running)
+
+silent_choice : (n : ℕ) (result : Outcome) (i : ℕ) (terminal : Bool) (fds : Descriptors)
+    → IsRunFrom fds (cond terminal (final n result) (snapshot result i running)).trace
+silent_choice _ _ _ true _ = stops
+silent_choice _ _ _ false _ = stops
+
+pub silent : (n : ℕ) (result : Outcome) (level : ℕ) (fds : Descriptors)
+    → IsRunFrom fds (canonical n result level).trace
+silent _ _ zero _ = stops
+silent n result (suc i) fds = silent_choice n result i (ltb (attempts n result) i) fds

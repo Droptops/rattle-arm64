@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- EAGAIN, ENOMEM and the cache of ENOSYS in __clone3_internal.
+use GlibcJoin.Create as C
+use GlibcJoin.Machine as M
+from GlibcJoin.Join use pd, self, node, used, cache, tid, lock, stack, back, loader
+from PthreadRace.Extra use run
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub attempt : ℕ → ℕ → M.CPU
+attempt arg enabled =
+    let c = M.put (C.prepared arg) 26 0x1b0000 in
+    run 160 (M.store c 0x1b02b8 enabled)
+
+abbrev pub answer : M.CPU → ℕ → M.CPU
+answer c reply = run 220 (M.resume c c.pc reply)
+
+abbrev pub fallback : ℕ → M.CPU
+fallback arg = answer (attempt arg 1) (M.D - 38)
+
+abbrev pub Legacy : ℕ → M.CPU → Type 0
+Legacy arg c = (c.status ≡ M.syscall) × (c.pc ≡ 0xeb7f8) × (c.reg 8 ≡ 220)
+    × (c.reg 0 ≡ 0x3d0f00) × (c.reg 1 ≡ pd - 0x740) × (c.reg 2 ≡ tid)
+    × (c.reg 3 ≡ pd + 0x740) × (c.reg 4 ≡ tid) × (c.reg 10 ≡ 0x85440)
+    × (c.reg 12 ≡ pd) × (c.ram (pd + 1088) ≡ arg) × (c.ram 0x1b02b8 ≡ 0)
+    × (c.ram (self + 0x750) ≡ 0)
+
+pub prefer_clone3 : (arg : ℕ) → C.Request (attempt arg 1)
+prefer_clone3 arg = record {
+  at_call = refl; after = refl; nr = refl; address = refl; extent = refl;
+  flags = refl; pidfd = refl; child_tid = refl; parent_tid = refl;
+  signal = refl; base = refl; size = refl; tls = refl; set_tid = refl;
+  count = refl; cgroup = refl;
+}
+
+pub enosys : (arg : ℕ) → Legacy arg (fallback arg)
+enosys arg = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub cached : (arg : ℕ) → Legacy arg (attempt arg 0)
+cached arg = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub parent : M.CPU → M.CPU
+parent issued = answer (answer (M.store issued tid 12345) 12345) 0
+
+pub launched : (arg : ℕ) → let c = parent (fallback arg) in
+    (c.status ≡ M.boundary) × (c.pc ≡ back) × (c.reg 0 ≡ 0)
+      × (c.ram tid ≡ 12345) × (c.reg 31 ≡ stack)
+launched arg = (refl, refl, refl, refl, refl)
+
+abbrev refused : M.CPU → ℕ → M.CPU
+refused issued err = answer (answer issued (M.D - err)) 0
+
+abbrev pub Reclaimed : ℕ → M.CPU → Type 0
+Reclaimed status c = (c.status ≡ M.boundary) × (c.pc ≡ back) × (c.reg 0 ≡ status)
+    × (c.ram tid ≡ 0) × (c.ram 0x1b00a4 ≡ 1) × (c.reg 31 ≡ stack)
+    × (c.ram cache ≡ node) × (c.ram (cache + 8) ≡ node)
+    × (c.ram used ≡ used) × (c.ram (used + 8) ≡ used)
+    × (c.ram lock ≡ 0) × (c.ram (loader + 4480) ≡ 0x810000)
+
+pub again : (arg : ℕ) → Reclaimed 11 (refused (attempt arg 1) 11)
+again arg = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub oom : (arg : ℕ) → Reclaimed 11 (refused (attempt arg 1) 12)
+oom arg = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub fallback_failure : (arg : ℕ) → Reclaimed 11 (refused (fallback arg) 11)
+fallback_failure arg = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Kernel sets SP and TP from the raw clone arguments.
+abbrev start : ℕ → M.CPU
+start arg =
+    let c = fallback arg in
+    let child = record (M.put (M.store c tid 12345) 31 (c.reg 1)) { tp = c.reg 3 } in
+    run 5 (M.resume child c.pc 0)
+
+pub child : (arg : ℕ) → let c = start arg in
+    (c.status ≡ M.live) × (c.pc ≡ 0x85440) × (c.reg 0 ≡ pd) × (c.reg 30 ≡ 0xeb81c)
+      × (c.reg 31 ≡ pd - 0x740) × (c.tp ≡ pd + 0x740)
+child arg = (refl, refl, refl, refl, refl, refl)

@@ -1,0 +1,81 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A spin on a flag through a call, and a compare-exchange loop on two threads, both end on every fair run.
+-- Adapted from RattleContractsTests.Threads.Waiting.Whole. Use the real
+-- ARM target. The per-crate hypotheses require no thread locals.
+from RattleArmLinuxProof.Model use target
+from RattleArmLinuxProof.Link use known
+from RattleLanguage.Types use Declarations
+from RattleArmProof.Typed use limits
+from RattleLinux.SystemCalls use linux_calls
+from RattleSep.Statements.Features use HasThreads
+from std.Bool use true
+from RattleAssertions.Assertion {0} use Resources
+from RattleContracts.AtomicSteps {0} use HasAtomics
+from RattleContracts.Crate {0} use declares
+from RattleContracts.Main {0} use Executable, ExecutableProof, InExecutable, IsAdequate
+from RattleContracts.Theorem {0} use apart_where, no_more, ◌&◌
+from RattleContractsTests.Support.Harness {0} use
+    portable, runs_to_the_end, may_call_below, passes, plain_proof
+from RattleContractsTests.Threads.Waiting.Histories {0} use a_word
+from RattleContractsTests.Threads.Waiting.Proofs {0} use
+    main_fold, parent_contract, parent_declared, waiting_crate, waiting_proved
+from RattleLanguage.Syntax use u32
+from RattleOwnership.Setting {0} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use int_type
+from RattleSpecs.Contract {0} use the_logic
+from RattleSpecs.Proofs.SepAssertion {0} use forget, ◌⨾◌
+from RattleSpecs.Proofs.SepDerived {0} use on_right
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give
+from RattleSpecs.Proofs.SepScript {0} use entailed
+from RattleTypes.Lifetime use ⊑_refl
+from std.List use [], ◌∷◌
+from std.Path use refl, subst, ◌≡◌
+
+-- Set every platform field used in the proof explicitly. In particular
+-- the no-IO examples link with the full table too.
+abbrev pub with_linux : Executable → Executable
+with_linux e = record e { platform = record e.platform {
+    target = target; valid_target = known.valid; limits = limits; system_calls = linux_calls;
+} }
+
+abbrev pub counting : Executable
+counting = with_linux (portable (target, known.valid) [ waiting_crate ] 0 (int_type u32) main_fold λ v. a_word 2 ≡ v)
+
+abbrev pub Needed : Declarations → Type 0
+Needed D = HasAtomics ⦃D = D⦄ × HasThreads ⦃D = D⦄
+
+proof : ⦃R : Resources⦄ ⦃S : Setting⦄
+    → InExecutable counting
+    → ExecutableProof counting
+proof inside =
+    plain_proof inside refl
+      (apart_where Needed
+          (subst Needed inside.declarations (record { aligned = omega }, record { it = refl }))
+          (inside.sees.0 & no_more)
+          λ R S runtime met exports.
+            let instance threads = met.0.1 in
+            waiting_proved ⦃R = R⦄ ⦃S = S⦄ ⦃G = runtime.globals⦄ ⦃A = met.0.0⦄ exports,
+        tt)
+      (record {
+        contract = parent_contract;
+        declared = declares inside.sees.0 parent_declared;
+        picked = λ _ _. tt;
+        signature = refl;
+        credits = 0;
+        fits = λ _ _. (refl, ⊑_refl, (tt, tt), may_call_below main_fold);
+        pre = λ _ _. entailed forget;
+        post = λ _ _ v.
+            for_each
+              λ is_two. choosing _ ([], record { lower = is_two }) (give (refl, refl) ⨾ on_right _);
+      })
+
+-- It returns 2 or aborts, as it does if no thread can start.
+pub counts_to_two : IsAdequate counting
+counts_to_two =
+    passes counting (record { checks = refl; proof = λ ⦃R⦄ ⦃S⦄. proof })
+
+pub it_runs : runs_to_the_end counting ≡ true
+it_runs = refl

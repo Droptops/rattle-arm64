@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Private state may change between any two instructions of the other
+-- participant. One adversarial function per step, selected by fuel.
+from std.Path use ◌≡◌
+use GlibcJoin.Machine as M
+from GlibcJoin.Join use pd, self, dest, stack, tid
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub Space : Type 0
+Space = ℕ → ℕ
+
+abbrev pub Noise : Type 0
+Noise = ℕ → Space
+
+abbrev range : ℕ → ℕ → ℕ → Bool
+range start end x = leb start x && ltb x end
+
+abbrev pub parent : ℕ → Bool
+parent x = range self (self + 4096) x || range (stack - 65536) stack x
+
+abbrev pub child : ℕ → Bool
+child x = range 0x1000000 pd x || range (pd + 0x740) (pd + 4096) x
+    || eqb x (pd + 256) || eqb x (pd + 264) || eqb x (pd + 1052) || eqb x (pd + 1064)
+    || eqb x (pd + 1776) || eqb x (pd + 1793) || eqb x (pd + 1796)
+    || eqb x 0x1b00a4 || eqb x 0x1b02bc || eqb x (dest - 8)
+
+abbrev pub only : (ℕ → Bool) → List ℕ → Bool
+only _ [] = true
+only allowed (i ∷ rest) = allowed i && only allowed rest
+
+abbrev pub mix : (ℕ → Bool) → M.CPU → Space → M.CPU
+mix which c values = record c { ram = λ i. cond (which i) (values i) (c.ram i) }
+
+abbrev pub run : (ℕ → Bool) → Noise → ℕ → M.CPU → M.CPU
+run _ _ zero c = c
+run other noise (suc n) c = elim c.status [
+  | M.live ↦ run other noise n (M.step (mix other c (noise n)))
+  | _ ↦ c
+]
+
+abbrev pub start : M.CPU → M.CPU
+start c = record c { journal = [] }
+
+-- Any fixed TID history is included. During parent phases outside
+-- the two explicit TID loads even this cell can change arbitrarily.
+abbrev pub external : ℕ → Bool
+external x = child x || eqb x tid
+
+pub disjoint : (x : ℕ) → parent x ≡ true → external x ≡ false
+disjoint x h = grind_qf

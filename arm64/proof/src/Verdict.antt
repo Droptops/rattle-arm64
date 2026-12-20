@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A per-image theorem for a no-input program with an exact byte result.
+-- This is intentionally distinct from the upstream all-platform theorem.
+from Prim.Native.Nat use ℕ
+from RattleArm use lower
+from RattleArmProof.Contract use claims
+from RattleArmProof.Image use fits, elf
+use RattleArmProof.Machine as Arm
+use RattleArmProof.Mir as Mir
+use RattleArmProof.Typed as Typed
+from RattleReference.Encoding.BuiltIn use Definition
+from RattleReference.Prelude use accepted
+from std.Bool use true
+from std.List use List
+from std.Option use some
+from std.Path use sym, ◌≡◌, ◌∙◌
+
+pub record Certificate (source image : List ℕ) (status : ℕ) : Type 0 where
+  pub entry : ℕ
+  pub defs : List Definition
+  pub words : List ℕ
+  pub postcondition : claims source status ≡ true
+  pub lowering : lower source ≡ accepted (entry, defs)
+  pub upstream : Typed.Valid defs
+  pub mir_result : Mir.run 2048 entry defs ≡ some status
+  pub representable : fits words ≡ true
+  pub encoding : elf words ≡ image
+  pub arm_result : Arm.run 5000 words ≡ some status
+
+pub agrees : {source image : List ℕ} {status : ℕ} (c : Certificate source image status)
+    → Mir.run 2048 c.entry c.defs ≡ Arm.run 5000 c.words
+agrees c = c.mir_result ∙ sym c.arm_result
+
+pub trace : {source image : List ℕ} {status : ℕ} (c : Certificate source image status)
+    → Arm.Exits c.words status
+trace c = Arm.sound 5000 c.words _ c.arm_result

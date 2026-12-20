@@ -1,0 +1,143 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Reuse the v3 link argument with explicit host facts for Linux operations.
+from Prim.Native.Nat use ℕ
+from RattleArmLinuxProof.Model use Valid, target
+from RattleDescriptions.Linking.HostFacts {0} use
+    HasSystemCall, SupportsMapping, SupportsSystemCalls, fact_for_call
+from RattleLinux.Proofs use call_table
+from RattleLinux.SystemCalls use exit_group, exit_operands
+from RattleSpecs.SystemCalls use
+    Argument, footprint_of, operands_of, parameter_of, stops_program, takes_u8, with_u8
+from RattleDescriptions.Linking.Builtins {0} use builtin_uses
+from RattleStatements.Linking.Finding {0} use IsIn, each_is_in, every_apart
+from RattleStatements.Linking.Programs {0} use host_uses
+from RattleLinux.SystemCalls use linux_calls
+from RattleArmProof.Typed use code, limits
+from RattleAssertions.Assertion {0} use Resources
+from RattleDescriptions.Crate {0} use Contents, CrateIsProved, no_contents
+from RattleDescriptions.Linking.Main use main_function
+from RattleDescriptions.Program use MainClauses, MainContract, claim_of
+from RattleDescriptions.Use {0} use Host, Use
+from RattleGuarantees.Verified use IsVerified
+use RattleLanguage.Syntax as M
+from RattleOwnership.Setting {0} use Setting
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from RattleStatements.Goal {0} use Goal
+from RattleStatements.Linking.Crates {0} use CrateProofs, crate_is_proved, with_rank
+from RattleStatements.Linking.Launching {0} use no_loader
+from RattleStatements.Linking.Programs {0} use KnownHost, nothing_foreign
+from RattleStatements.Program {0} use ProgramIsCorrect
+from RattleStatements.Proofs.Goals {0} use by_goal
+from RattleStatements.Use {0} use calls_function
+from RattleStatements.Linking.Programs {0} use all_contents, as_linked, meet_anywhere
+from RattleStatements.Linking.Closing {0, 0, 0} use linked_is_correct
+from RattleStatements.Linking.Placing {0} use load_together
+from RattleGuarantees.Crates use link
+from std.Logic use inl
+from std.Bool use false, true
+from std.List use List, map, [], ◌∷◌, ◌++◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub host : Host
+host = record { target = target; limits = limits; system_calls = linux_calls }
+
+-- Adapted from RattleLinuxHost.Proofs.has_exit. Establish the row against
+-- this target directly instead of importing the x86_64 host theorem.
+exit_footprint : (arguments : List Argument)
+    → map parameter_of arguments ≡ [ takes_u8 ]
+    → exit_operands (operands_of target arguments) ≡ some (footprint_of arguments)
+exit_footprint [ with_u8 _ ] _ = refl
+exit_footprint _ fits = absurd (cc only fits)
+
+pub has_exit : HasSystemCall "exit_group" stops_program host
+unfolding call_table
+has_exit = record {
+  row = exit_group;
+  listed = refl;
+  loads = λ _ _. (refl, refl);
+  has_footprint = λ arguments fits _ _ _ _. exit_footprint arguments fits;
+  accepts = λ _ _. refl;
+  kind = refl;
+  stops = refl;
+  answers = λ _ _ _. tt;
+}
+
+abbrev pub known : KnownHost host
+known = record {
+  valid = record {
+    pointer_align = (3, refl);
+    int_max_align = (4, refl);
+    max_atomic_size = (3, refl);
+    page_size = (12, refl);
+    pointers_fit = omega;
+    has_futexes = omega;
+  };
+  foreign = nothing_foreign;
+  loading = no_loader;
+  facts = [
+    record { id = 4; Holds = SupportsMapping; proof = record { it = refl } },
+    record { id = 6; Holds = SupportsSystemCalls; proof = record { it = refl } },
+    record { id = fact_for_call "exit_group"; Holds = HasSystemCall "exit_group" stops_program;
+      proof = has_exit },
+  ];
+}
+
+abbrev pub uses : List Use
+uses = host_uses known
+
+abbrev pub spec : ℕ → MainClauses {0, 0} → MainContract {0, 0}
+spec entry post = record {
+  id = entry;
+  wanted = record { is_total = true; may_panic = false; limit = none };
+  clauses = post;
+}
+
+abbrev pub Verified : List Definition → ℕ → MainClauses {0, 0} → Type 0
+Verified source entry post =
+    IsVerified target limits linux_calls no_loader.launcher.loader [ code source ] entry
+      (λ input. claim_of (spec entry post) (no_loader.launcher.model input))
+
+abbrev pub Meets : M.Function → MainClauses {0, 0} → Type 2
+Meets f post =
+    (R : Resources) (S : Setting ⦃R = R⦄)
+      → Goal ⦃R = R⦄ ⦃S = S⦄ uses f (main_function (spec 2 post) 0) none
+
+mod _ (f : M.Function) (post : MainClauses {0, 0}) (meets : Meets f post) where
+  abbrev single : List Definition
+  single = [ of_code 2 f ]
+
+  abbrev contents : Contents
+  contents = record no_contents { functions = (code single).functions; types = (code single).types }
+
+  abbrev proof : CrateProofs
+  proof = record {
+    functions = [ with_rank 0 0 (by_goal uses f (main_function (spec 2 post) 0) none
+        meets) ];
+    more_specs = []; copies = []; statics = []; weakenings = []; laws = []; rules = []; height = 1;
+  }
+
+  app : CrateIsProved contents uses [ calls_function (main_function (spec 2 post) 0) ]
+  app = crate_is_proved _ _ _ proof refl
+
+  -- Check the upstream link obligations directly, including per-kind ids.
+  correct : ProgramIsCorrect no_loader.launcher host [ code single ] (spec 2 post)
+  correct = record {
+    correct = linked_is_correct host known [ code single ] [ as_linked app ] (spec 2 post) 0 (record {
+      same_code = refl;
+      exported = ((inl refl, tt), ((every_apart (IsIn (builtin_uses ++ uses)) builtin_uses uses
+          (each_is_in (builtin_uses ++ uses))).1, tt));
+      distinct = refl;
+      no_clash = refl;
+      foreign = meet_anywhere host (all_contents [ as_linked app ]) known.foreign refl;
+      loads = load_together no_loader (link target limits linux_calls [ code single ])
+        (λ _. omega) refl refl (λ _ _. tt);
+      values = λ _ _. refl;
+      zeros = refl;
+      statics = refl;
+    });
+  }
+
+  pub checked : Valid single → Verified single 2 post
+  checked valid = record { typed = valid.typed; loads = valid.loads; correct = correct.correct }

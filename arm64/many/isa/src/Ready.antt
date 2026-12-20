@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Concrete fair schedule, host and policies. Every refusal index is
+-- realizable as well as the all-successful run, for every valid count.
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌≤◌
+use ManyArm.Machine as M
+use ManyArm.Schedule as S
+use ManyArm.Image as E
+use ManyArm.Platform as P
+use ManyArm.Observation as Obs
+use ManyArm.Certificate as C
+use ManyBlocks as A
+use A64Threads.Ready as V
+use A64Threads.Platform as Host
+use RattleArmProof.Loader as L
+use RattleManyFair.Observation as O
+use RattleThreadFair.Observation as Old
+from RattleManyFair.Bridge use src
+use RattleManyMir as Mir
+use RattleBehavior.Behavior as R
+from native.Bool use ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use true, cond
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+abbrev next : M.Agent → M.Agent
+next M.parent = M.add
+next M.add = M.wake
+next M.wake = M.retire
+next M.retire = M.publish
+next M.publish = M.parent
+
+abbrev turn : ℕ → M.Agent
+turn zero = M.parent
+turn (suc t) = next (turn t)
+
+abbrev pub cycle : S.Run
+cycle = record {
+  choice = λ t. M.issue (turn t);
+  freezes = λ i _ _ bad. cc only bad;
+}
+
+pub alive : (n : ℕ) (o : O.Outcome) → S.Alive n o cycle
+alive _ _ _ _ bad = cc only bad
+
+mod _ (n : ℕ) (o : O.Outcome) where
+  visit : (now who : M.Agent) (t : ℕ) → turn t ≡ now → S.Eventually n o cycle who t
+  visit M.parent M.parent t eq =
+      S.served t (ap M.issue eq)
+  visit M.parent M.add t eq =
+      S.later t (S.served (suc t) (ap M.issue (ap next eq)))
+  visit M.parent M.wake t eq =
+      S.later t (S.later (suc t) (S.served (suc (suc t)) (ap M.issue (ap next (ap next eq)))))
+  visit M.parent M.retire t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.served (suc (suc (suc t))) (ap M.issue (ap next (ap next (ap next eq)))))))
+  visit M.parent M.publish t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.later (suc (suc (suc t))) (S.served (suc (suc (suc (suc t)))) (ap M.issue (ap next (ap next (ap next (ap next eq)))))))))
+  visit M.add M.parent t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.later (suc (suc (suc t))) (S.served (suc (suc (suc (suc t)))) (ap M.issue (ap next (ap next (ap next (ap next eq)))))))))
+  visit M.add M.add t eq =
+      S.served t (ap M.issue eq)
+  visit M.add M.wake t eq =
+      S.later t (S.served (suc t) (ap M.issue (ap next eq)))
+  visit M.add M.retire t eq =
+      S.later t (S.later (suc t) (S.served (suc (suc t)) (ap M.issue (ap next (ap next eq)))))
+  visit M.add M.publish t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.served (suc (suc (suc t))) (ap M.issue (ap next (ap next (ap next eq)))))))
+  visit M.wake M.parent t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.served (suc (suc (suc t))) (ap M.issue (ap next (ap next (ap next eq)))))))
+  visit M.wake M.add t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.later (suc (suc (suc t))) (S.served (suc (suc (suc (suc t)))) (ap M.issue (ap next (ap next (ap next (ap next eq)))))))))
+  visit M.wake M.wake t eq =
+      S.served t (ap M.issue eq)
+  visit M.wake M.retire t eq =
+      S.later t (S.served (suc t) (ap M.issue (ap next eq)))
+  visit M.wake M.publish t eq =
+      S.later t (S.later (suc t) (S.served (suc (suc t)) (ap M.issue (ap next (ap next eq)))))
+  visit M.retire M.parent t eq =
+      S.later t (S.later (suc t) (S.served (suc (suc t)) (ap M.issue (ap next (ap next eq)))))
+  visit M.retire M.add t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.served (suc (suc (suc t))) (ap M.issue (ap next (ap next (ap next eq)))))))
+  visit M.retire M.wake t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.later (suc (suc (suc t))) (S.served (suc (suc (suc (suc t)))) (ap M.issue (ap next (ap next (ap next (ap next eq)))))))))
+  visit M.retire M.retire t eq =
+      S.served t (ap M.issue eq)
+  visit M.retire M.publish t eq =
+      S.later t (S.served (suc t) (ap M.issue (ap next eq)))
+  visit M.publish M.parent t eq =
+      S.later t (S.served (suc t) (ap M.issue (ap next eq)))
+  visit M.publish M.add t eq =
+      S.later t (S.later (suc t) (S.served (suc (suc t)) (ap M.issue (ap next (ap next eq)))))
+  visit M.publish M.wake t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.served (suc (suc (suc t))) (ap M.issue (ap next (ap next (ap next eq)))))))
+  visit M.publish M.retire t eq =
+      S.later t (S.later (suc t) (S.later (suc (suc t)) (S.later (suc (suc (suc t))) (S.served (suc (suc (suc (suc t)))) (ap M.issue (ap next (ap next (ap next (ap next eq)))))))))
+  visit M.publish M.publish t eq =
+      S.served t (ap M.issue eq)
+
+  pub fair : S.Fair n o cycle
+  fair who t = visit (turn t) who t refl
+
+abbrev pub policy : ℕ → O.Outcome → P.Policy
+policy _ O.refused = record { mapping = (V.policy Old.refused).mapping; capacity = 0 }
+policy _ (O.denied i) = record { mapping = (V.policy Old.success).mapping; capacity = i }
+policy n O.success = record { mapping = (V.policy Old.success).mapping; capacity = n }
+
+abbrev actual : ℕ → O.Outcome → O.Outcome
+actual n o = P.answer n (policy n o) (E.emit n) L.example
+
+pub realized : (n : ℕ) (o : O.Outcome) → O.admissible n o → actual n o ≡ o
+realized _ O.refused _ = refl
+realized n (O.denied i) valid =
+    ap (λ b. cond b (O.denied i) O.success) ((ltb-eq-true_iff i n).1 valid)
+realized n O.success _ =
+    ap (λ b. cond b (O.denied n) O.success) ((ltb-eq-false_iff n n).1 omega)
+
+abbrev pub initial : ℕ → P.Task
+initial n = P.begin V.host (E.emit n) (A.code n) L.example
+
+pub record Exhibits (n : ℕ) (o : O.Outcome) : Type 0 where
+  pub response : actual n o ≡ o
+  pub scheduled : S.Fair n (actual n o) cycle
+  pub stable : (u : ℕ) × ((t : ℕ) → u ≤ t
+      → (P.tick (initial n) (actual n o) cycle t).snapshot ≡ O.final n o)
+
+pub record Ready (n : ℕ) : Type 0 where
+  pub valid : L.valid (E.emit n) L.example ≡ true
+  pub host : Host.available (src n) V.host L.example
+  pub launches : (hang : R.HangingCalls) → P.start V.host hang (E.emit n) L.example (initial n)
+  pub safe : R.IsSafe (src n)
+  pub compiled : C.IsCompiledFrom n (E.emit n)
+  pub survives : (o : O.Outcome) → S.Alive n o cycle
+  pub exhibits : (o : O.Outcome) → O.admissible n o → Exhibits n o
+
+pub ready : (n : ℕ) → 0 < n → n < 4294967296 → Ready n
+ready n pos small = record {
+  valid = refl;
+  host = ((refl, refl, refl), refl, refl, refl);
+  launches = λ _. (A.code n, (E.loaded n small).loads L.example refl, refl);
+  safe = Mir.safe_at n;
+  compiled = C.compiled n pos small;
+  survives = alive n;
+  exhibits = λ o valid.
+    let eq = realized n o valid in
+    record {
+      response = eq;
+      scheduled = fair n (actual n o);
+      stable = subst (λ result. (u : ℕ) × ((t : ℕ) → u ≤ t
+          → Obs.behavior n result cycle t ≡ O.final n o)) (sym eq)
+          (Obs.terminal n pos o valid cycle (fair n o) (alive n o));
+    };
+}

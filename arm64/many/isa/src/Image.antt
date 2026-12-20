@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The last four bytes are a little-endian worker count. Code and image
+-- length are constant even when the number of attempted spawns changes.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+use ManyBlocks as A
+use RattleArmProof.Image as I
+use RattleArmProof.Loader as L
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Nat use mod-lt, mod-add-div, div-div-eq-div-mul, div-eq_of_lt
+from std.Bool use cond, true, ◌&&◌
+from std.List use List
+from std.Option use some, none
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub emit : ℕ → List ℕ
+emit n = I.elf (A.code n)
+
+abbrev decoded : ℕ → ℕ
+decoded n = n % 256 + 256 * (n / 256 % 256) + 65536 * (n / 65536 % 256)
+    + 16777216 * (n / 16777216 % 256)
+
+pub round_trip : (n : ℕ) → n < 4294967296 → decoded n ≡ n
+round_trip n small =
+    let a = mod-add-div n 256 in
+    let b = mod-add-div (n / 256) 256 in
+    let c = mod-add-div (n / 65536) 256 in
+    let d = mod-add-div (n / 16777216) 256 in
+    let e = div-div-eq-div-mul n 256 256 in
+    let f = div-div-eq-div-mul n 65536 256 in
+    let g = div-div-eq-div-mul n 16777216 256 ∙ div-eq_of_lt small in
+    omega only (a, b, c, d, e, f, g)
+
+byte : (v : ℕ) → ltb (v % 256) 256 ≡ true
+byte v = (ltb-eq-true_iff _ _).1 (mod-lt v omega)
+
+pub well_formed : (n : ℕ) → L.checked (emit n) ≡ true
+well_formed n i =
+    let octets = byte n i && (byte (n / 256) i && (byte (n / 65536) i
+            && (byte (n / 16777216) i && true))) in
+    octets && true && true && true && true && true
+
+pub parsed : (n : ℕ) → n < 4294967296 → L.load (emit n) ≡ some (A.code n)
+parsed n small =
+    ap (λ b. cond (b && true) (some (A.code (decoded n))) none) (well_formed n)
+    ∙ ap (λ m. some (A.code m)) (round_trip n small)
+
+pub loaded : (n : ℕ) → n < 4294967296 → L.Loaded (emit n) (A.code n)
+loaded n small = L.accept (emit n) (A.code n) (parsed n small) refl

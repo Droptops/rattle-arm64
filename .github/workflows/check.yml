@@ -1,0 +1,28 @@
+name: Check port
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check scripts and recorded evidence
+        run: |
+          git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
+          python3 -m compileall -q arm64 scripts
+          ./run.sh audit
+          (cd arm64/general && sha256sum --check --quiet examples.sha256)
+          (cd arm64/many/herd && sha256sum --check --quiet SHA256SUMS)
+      - name: Apply the frontend patch and verify the prepared tree
+        run: |
+          ./prepare.sh
+          ./prepare.sh
+          test -x .work/src/arm64/rattle-arm64
+          test -x .work/src/arm64/rattle-cert
+          git -C .work/src diff --cached --check
+          diff -qr --exclude=__pycache__ arm64 .work/src/arm64

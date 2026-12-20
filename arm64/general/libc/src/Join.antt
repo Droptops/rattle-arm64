@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from GlibcJoin.Machine use CPU, run, put, store, set, live
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use false
+from std.List use []
+
+abbrev pub pd : ℕ
+pd = 0x180f1a0
+abbrev pub self : ℕ
+self = 0x410000
+abbrev pub stack : ℕ
+stack = 0x500000
+abbrev pub dest : ℕ
+dest = 0x600000
+abbrev pub back : ℕ
+back = 0x700000
+abbrev pub tid : ℕ
+tid = pd + 208
+
+abbrev pub base : ℕ → CPU
+base pc = record {
+  pc = pc;
+  reg = set (set (λ i. 0x800000 + i) 31 stack) 30 back;
+  ram = set (set (set (λ _. 0) 0x1bdf8f 1) 0x1afe88 0x400000) 0x400000 0xabad1dea;
+  tp = self + 0x740;
+  vec = 31337;
+  equal = false;
+  less = false;
+  high = false;
+  atomic = [];
+  status = live;
+}
+
+abbrev pub loader : ℕ
+loader = 0x430000
+abbrev pub used : ℕ
+used = loader + 0x1150
+abbrev pub cache : ℕ
+cache = loader + 0x1170
+abbrev pub node : ℕ
+node = pd + 192
+abbrev pub lock : ℕ
+lock = loader + 0x1190
+abbrev pub initial : ℕ → CPU
+initial pc =
+    let c = store (store (base pc) 0x1affa8 loader) 0x1b0098 0x2800000 in
+    let c = store (store c used node) (used + 8) node in
+    let c = store (store c node used) (node + 8) used in
+    let c = store (store c cache cache) (cache + 8) cache in
+    store (store c (pd + 1168) 0x1000000) (pd + 1176) 0x810000
+
+abbrev pub entry : ℕ → ℕ → ℕ → CPU
+entry t answer ptr =
+    let c = put (put (initial 0x86ff0) 0 pd) 1 ptr in
+    store (store (store c tid t) (pd + 1064) answer) dest 31337
+
+abbrev pub wait : ℕ → CPU
+wait ptr = run 240 (entry 12345 0 ptr)
+
+abbrev pub ready : ℕ → ℕ → CPU
+ready answer ptr = run 300 (store (entry 0 answer ptr) (pd + 264) 16)

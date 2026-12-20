@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A target transition may need zero, one or arbitrarily many MIR steps.
+-- Reserve a final slot for a pause, so even an infinite sequence of empty
+-- intervals corresponds to unbounded MIR time.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use add-suc, add-zero, le_dest
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Point : Type 0 where
+  pub tick : ℕ
+  pub slot : ℕ
+
+abbrev pub at : ℕ → ℕ → Point
+at t k = record { tick = t; slot = k }
+
+mod _ (width : ℕ → ℕ) where
+  abbrev pub fits : Point → Type 0
+  fits p = p.slot ≤ width p.tick
+
+  abbrev pub next : Point → Point
+  next p = cond (ltb p.slot (width p.tick)) (at p.tick (suc p.slot)) (at (suc p.tick) 0)
+
+  pub within : (t k : ℕ) → k < width t → next (at t k) ≡ at t (suc k)
+  within t k h = ap (λ b. cond b (at t (suc k)) (at (suc t) 0)) ((ltb-eq-true_iff k (width t)).1 h)
+
+  pub end : (t : ℕ) → next (at t (width t)) ≡ at (suc t) 0
+  end t =
+      ap (λ b. cond b (at t (suc (width t))) (at (suc t) 0))
+        ((ltb-eq-false_iff (width t) (width t)).1 omega)
+
+  abbrev pub cursor : ℕ → Point
+  cursor zero = at 0 0
+  cursor (suc i) = next (cursor i)
+
+  abbrev pub stamp : ℕ → ℕ
+  stamp zero = 0
+  stamp (suc t) = stamp t + suc (width t)
+
+  pub grows : (t : ℕ) → stamp t ≤ stamp (suc t)
+  grows _ = omega
+
+  pub cofinal : (t : ℕ) → t ≤ stamp t
+  cofinal zero = omega
+  cofinal (suc t) = omega only (cofinal t)
+
+  preserves : (p : Point) → fits (next p) × (p.tick ≤ (next p).tick)
+  preserves p = by_case (ltb p.slot (width p.tick)) refl
+    where
+      by_case : (b : Bool)
+          → ltb p.slot (width p.tick) ≡ b
+          → let q = cond b (at p.tick (suc p.slot)) (at (suc p.tick) 0) in
+            fits q × (p.tick ≤ q.tick)
+      by_case true h = ((ltb-eq-true_iff _ _).0 h, omega)
+      by_case false _ = (omega, omega)
+
+  pub bounded : (i : ℕ) → fits (cursor i)
+  bounded zero = omega
+  bounded (suc i) = (preserves (cursor i)).0
+
+  further : (i m : ℕ) → (cursor i).tick ≤ (cursor (i + m)).tick
+  further i zero = subst (λ k. (cursor i).tick ≤ (cursor k).tick) (sym (add-zero i)) omega
+  further i (suc m) =
+      subst (λ k. (cursor i).tick ≤ (cursor k).tick) (sym (add-suc i m))
+        (omega only (further i m, (preserves (cursor (i + m))).1))
+
+  pub monotone : (i j : ℕ) → i ≤ j → (cursor i).tick ≤ (cursor j).tick
+  monotone i j le =
+      let (m, eq) = le_dest le in subst (λ k. (cursor i).tick ≤ (cursor k).tick) eq (further i m)
+
+  walk : (t : ℕ) → cursor (stamp t) ≡ at t 0 → (k : ℕ) → k ≤ width t → cursor (stamp t + k) ≡ at t k
+  walk t first zero _ = ap cursor (add-zero (stamp t)) ∙ first
+  walk t first (suc k) h =
+      ap cursor (add-suc (stamp t) k) ∙ ap next (walk t first k (omega only h)) ∙ within t k h
+
+  pub starts : (t : ℕ) → cursor (stamp t) ≡ at t 0
+  starts zero = refl
+  starts (suc t) =
+      ap cursor (add-suc (stamp t) (width t)) ∙ ap next (walk t (starts t) (width t) omega) ∙ end t
+
+  pub hit : (p : Point) → fits p → cursor (stamp p.tick + p.slot) ≡ p
+  hit p h = walk p.tick (starts p.tick) p.slot h
+
+  abbrev pub index : Point → ℕ
+  index p = stamp p.tick + p.slot
+
+  pub increment : (p : Point) → fits p → index (next p) ≡ suc (index p)
+  increment p fit = by_case (ltb p.slot (width p.tick)) refl
+    where
+      by_case : (b : Bool)
+          → ltb p.slot (width p.tick) ≡ b
+          → index (cond b (at p.tick (suc p.slot)) (at (suc p.tick) 0)) ≡ suc (index p)
+      by_case true _ = omega
+      by_case false eq = omega only (fit, (ltb-eq-false_iff _ _).0 eq)

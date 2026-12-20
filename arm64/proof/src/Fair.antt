@@ -1,0 +1,259 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A complete fair MIR run for a silent executable that exits with a byte.
+-- The finite path is supplied by MayEnd. Its suffix pauses forever in the
+-- returned state. Adapted from RattleMachine.Proofs.Fairness and the
+-- snapshot predicate in compiler/backend/refinement/linux/specs/Executable.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use
+    Behavior, Explanation, Explains, HangingCalls, MayAsk, Shows, Snapshot, Source, StartsIn,
+    Status, as_loaded, at_most, exited, has_returned, is_running, refusals_in, running,
+    takes_at_most
+from RattleBehavior.Budget use RuntimeConfig, Usage, usage
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use Value
+from RattleMachine.Fairness use
+    IsFair, Run, access_count, in_calls, is_runnable, missed_writes
+from RattleMachine.History use Message
+from RattleMachine.Machine use
+    MayEnd, Starts, State, Step, Steps, faulted, first_step, halted, no_steps, pauses,
+    returned, schedules, start, trace_of, wakes_up
+from RattleMachine.Statics use initial_memory
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result, done, impossible, undefined
+from native.Bool use leb
+from std.Bool use Bool, false, false≢true
+from std.List use []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub blank : Status → Snapshot
+blank status = record {
+  status = status;
+  trace = [];
+  ledger = record { asked = λ _. 0; refused_maps = λ _. 0; refused_threads = 0 };
+}
+
+pub record Shape (b : Behavior) (value : ℕ) : Type 0 where
+  pub until : ℕ
+  pub before : (t : ℕ) → t < until → b t ≡ blank running
+  pub after : (t : ℕ) → until ≤ t → b t ≡ blank (exited value)
+
+abbrev pub source : Program → ℕ → RuntimeConfig → Source
+source p entry cfg = record { program = p; main = main_call entry; config = cfg }
+
+-- Same definition as MayShow in Rattle's Linux Executable.antt. It has no
+-- dependence on a model of a particular processor or its operating system.
+abbrev pub MayShow : Source → Snapshot → Type 0
+MayShow src seen = ∥ (
+    (run : Run src.program) × (time : ℕ) × StartsIn src (run.state 0)
+    × Explains src run time seen) ∥₁
+
+pub prefix : (src : Source) (hang : HangingCalls) (b : Behavior)
+    → Explanation src hang b → (t : ℕ) → MayShow src (b t)
+prefix _ _ _ e t = ∣ (e.run, e.clock t, e.starts, e.explains t) ∣₁
+
+abbrev final : ℕ → State
+final value = halted (returned (Value.int u8 (pos value))) []
+
+-- Complete a finite sequence with pauses, remembering when it stabilized.
+mod _ {p : Program} where
+  record Extension (first last : State) : Type 0 where
+    run : Run p
+    initial : first ≡ run.state 0
+    since : ℕ
+    settled : (t : ℕ) → since ≤ t → run.state t ≡ last
+    misses : (t : ℕ) → since ≤ t → missed_writes (run.step t) ≡ []
+
+  mod _ (before : State) (run : Run p) (step : Step p before (run.state 0)) where
+    abbrev states : ℕ → State
+    states zero = before
+    states (suc t) = run.state t
+
+    abbrev prepend : Run p
+    prepend = record {
+      state = states;
+      step = elim [ zero ↦ step | suc t ↦ run.step t ];
+    }
+
+  extend : {first last : State} → Steps p first last → Extension first last
+  extend (no_steps state) = record {
+    run = record { state = λ _. state; step = λ _. pauses state };
+    initial = refl;
+    since = 0;
+    settled = λ _ _. refl;
+    misses = λ _ _. refl;
+  }
+  extend {first} (first_step step rest) =
+      let tail = extend rest in
+      record {
+        run = prepend first tail.run (subst (Step p first) tail.initial step);
+        initial = refl;
+        since = suc tail.since;
+        settled = elim [
+          | zero ↦ λ never. absurd (omega only never)
+          | suc t ↦ λ late. tail.settled t (omega only late)
+        ];
+        misses = elim [
+          | zero ↦ λ never. absurd (omega only never)
+          | suc t ↦ λ late. tail.misses t (omega only late)
+        ];
+      }
+
+  -- Once halted there are neither runnable threads nor missed writes.
+  fair : {first : State} {value : ℕ} (it : Extension first (final value))
+      → (hang : HangingCalls) → IsFair (in_calls hang) it.run
+  fair it hang = record {
+    to_threads = λ id now.
+        let late = now + it.since in
+        (late, omega, λ ready. absurd (false≢true
+          (sym (ap (λ state. is_runnable (in_calls hang) state id)
+            (it.settled late omega)) ∙ ready)));
+    to_writes = λ now. (it.since,
+        λ t late.
+          ap (all λ (write : Message). leb (access_count (it.run.state now)) write.access)
+            (it.misses t late));
+  }
+
+  -- A failed load goes directly to a fault, which cannot turn into a return.
+  abbrev AlreadyHalted : State → Type 0
+  AlreadyHalted (halted _ _) = Unit
+  AlreadyHalted _ = ⊥
+
+  frozen : {first last : State}
+      → Steps p first last → AlreadyHalted first → first ≡ last
+  frozen (no_steps _) _ = refl
+  frozen (first_step (pauses _) rest) h = frozen rest h
+  frozen (first_step (schedules _ _ _ _ _ _ _) _) never = absurd never
+  frozen (first_step (wakes_up _ _ _ _) _) never = absurd never
+
+-- The visible running prefix may take arbitrarily many ticks. Match each
+-- to the initial state. On exit pass the entire finite path, and thereafter
+-- advance through the halted suffix, so the MIR clock stays unbounded.
+mod _ (until since : ℕ) where
+  abbrev Side : ℕ → Type 0
+  Side t = (t < until) ⊎ (until ≤ t)
+
+  side : (t : ℕ) → Side t
+  side t = omega
+
+  abbrev stamp : (t : ℕ) → Side t → ℕ
+  stamp _ (inl _) = 0
+  stamp t (inr _) = since + t
+
+  abbrev clock : ℕ → ℕ
+  clock t = stamp t (side t)
+
+  monotone : (t : ℕ) (a : Side t) (b : Side (suc t)) → stamp t a ≤ stamp (suc t) b
+  monotone _ (inl _) _ = omega
+  monotone t (inr late) (inl early) = absurd (omega only (late, early))
+  monotone t (inr _) (inr _) = omega
+
+  unbounded : (n : ℕ) (s : Side (until + n)) → n ≤ stamp (until + n) s
+  unbounded _ (inl early) = absurd (omega only early)
+  unbounded _ (inr _) = omega
+
+-- The conditions on a blank snapshot at a particular MIR state. No resource
+-- requests have to be justified, and there are no refusals to account for.
+abbrev Visible : RuntimeConfig → Usage → State → Status → Type 0
+Visible cfg used state status =
+    Shows state status []
+    × MayAsk cfg state used (λ _. 0)
+    × ((has_size : ℕ → Bool) → refusals_in has_size (λ _. false) (trace_of state) ≤ 0)
+    × ((most : ℕ) → refusals_in (at_most most) (takes_at_most cfg most)
+          (trace_of state) ≤ 0)
+
+beginning : {p : Program} (cfg : RuntimeConfig) (entry value : ℕ)
+    (first : State) (memory : Result Memory)
+    → start (main_call entry) memory ≡ some first
+    → Steps p first (final value)
+    → Visible cfg (λ _. 0) first running
+beginning cfg _ _ first (done _) same _ =
+    subst (λ state. Visible cfg (λ _. 0) state running) (some-injective _ _ same)
+      (is_running, λ _. omega, λ _. omega, λ _. omega)
+beginning {p} _ _ value first undefined same steps =
+    let fault : halted faulted [] ≡ first = some-injective _ _ same in
+    let never : halted faulted [] ≡ final value =
+        fault ∙ frozen steps (subst (AlreadyHalted {p = p}) fault tt) in
+    absurd (cc only never)
+beginning _ _ _ first impossible never _ = absurd (none-ne-some first never)
+
+-- The general form also covers input statics, when given a path that
+-- starts in the loaded state as required by StartsIn. No compatibility
+-- between an arbitrary input image and a bare run is assumed.
+abbrev pub LoadedEnd : Program → ℕ → ℕ → RuntimeConfig → Type 0
+LoadedEnd p entry value cfg =
+    (first : State) × StartsIn (source p entry cfg) first × Steps p first (final value)
+
+mod _ (p : Program) (entry value : ℕ) (cfg : RuntimeConfig)
+    (ended : LoadedEnd p entry value cfg) where
+  abbrev it : Extension {p = p} ended.0 (final value)
+  it = extend ended.2
+
+  starts : StartsIn (source p entry cfg) (it.run.state 0)
+  starts = subst (StartsIn (source p entry cfg)) it.initial ended.1
+
+  initial : Explains (source p entry cfg) it.run 0 (blank running)
+  initial =
+      subst (λ state. Visible cfg (λ _. 0) state running) it.initial
+        (beginning cfg entry value ended.0
+          (initial_memory (as_loaded cfg p) ended.1.0) ended.1.1 ended.2)
+
+  last : (t : ℕ) → it.since ≤ t
+      → Explains (source p entry cfg) it.run t (blank (exited value))
+  last t late =
+      subst (λ state. Visible cfg (usage cfg it.run t) state (exited value))
+        (sym (it.settled t late)) (has_returned, tt, λ _. omega, λ _. omega)
+
+  pub running_prefix_loaded : MayShow (source p entry cfg) (blank running)
+  running_prefix_loaded = ∣ (it.run, 0, starts, initial) ∣₁
+
+  pub exited_prefix_loaded : MayShow (source p entry cfg) (blank (exited value))
+  exited_prefix_loaded = ∣ (it.run, it.since, starts, last it.since omega) ∣₁
+
+  mod _ (hang : HangingCalls) (b : Behavior) (shape : Shape b value) where
+    matches : (t : ℕ) (s : Side shape.until it.since t)
+        → Explains (source p entry cfg) it.run (stamp shape.until it.since t s) (b t)
+    matches t (inl early) =
+        subst (Explains (source p entry cfg) it.run 0) (sym (shape.before t early)) initial
+    matches t (inr late) =
+        subst (Explains (source p entry cfg) it.run (it.since + t)) (sym (shape.after t late))
+          (last (it.since + t) omega)
+
+    pub explain_loaded : Explanation (source p entry cfg) hang b
+    explain_loaded = record {
+      run = it.run;
+      starts = starts;
+      is_fair = fair it hang;
+      clock = clock shape.until it.since;
+      never_goes_back = λ t. monotone shape.until it.since t
+          (side shape.until it.since t) (side shape.until it.since (suc t));
+      never_stops = λ n. (shape.until + n,
+          unbounded shape.until it.since n (side shape.until it.since (shape.until + n)));
+      explains = λ t. matches t (side shape.until it.since t);
+    }
+
+-- A bare MayEnd has the necessary launch witness whenever inputs are absent.
+mod _ (p : Program) (entry value : ℕ) (cfg : RuntimeConfig) (no_input : cfg.inputs ≡ none)
+    (ended : MayEnd p (main_call entry) (returned (Value.int u8 (pos value))) []) where
+  as_bare : LoadedEnd p entry value cfg
+  as_bare =
+      let same : as_loaded cfg p ≡ p = λ i. as_loaded (record cfg { inputs = no_input i }) p in
+      (ended.0,
+        subst (λ prog. Starts prog (main_call entry) ended.0) (sym same) ended.1, ended.2)
+
+  pub running_prefix : MayShow (source p entry cfg) (blank running)
+  running_prefix = running_prefix_loaded p entry value cfg as_bare
+
+  pub exited_prefix : MayShow (source p entry cfg) (blank (exited value))
+  exited_prefix = exited_prefix_loaded p entry value cfg as_bare
+
+  pub explain : (hang : HangingCalls) (b : Behavior)
+      → Shape b value → Explanation (source p entry cfg) hang b
+  explain = explain_loaded p entry value cfg as_bare

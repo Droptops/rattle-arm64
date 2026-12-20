@@ -1,0 +1,12 @@
+fn gcd(mut a: u8, mut b: u8) -> u8 {
+    while b != 0 {
+        let tmp = a % b;
+        a = b;
+        b = tmp;
+    }
+    a
+}
+
+fn main() -> u8 ensures { result ≡ 17 } {
+    gcd(119, 34)
+}

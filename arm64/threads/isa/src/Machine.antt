@@ -1,0 +1,276 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Two stackless ARM64 threads. One anonymous page, one aligned shared u32.
+-- All nonlocal effects are explicit. Scheduling and publication choices
+-- occur between instructions. Failure to decode or an illegal call faults.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌%◌, ◌/◌
+use RattleThreadFair.Observation as O
+from native.Bool use eqb, ltb, leb
+from native.List use length, set, get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+
+pub data Reg : Type 0 where
+  unknown page tid negative : Reg
+  number : ℕ → Reg
+
+pub record CPU : Type 0 where
+  pub pc : ℕ
+  pub regs : List Reg
+
+pub data Status : Type 0 where
+  active fault : Status
+  exited : ℕ → Status
+
+pub data Stage : Type 0 where
+  boot mapped cloned : Stage
+
+pub record State : Type 0 where
+  pub parent : CPU
+  pub child : Option CPU
+  pub sleeping : Bool
+  pub stage : Stage
+  pub memory : ℕ
+  pub visible : ℕ
+  pub status : Status
+
+pub data Side : Type 0 where
+  reader writer : Side
+
+pub data Action : Type 0 where
+  idle publish interrupt kill : Action
+  issue : Side → Action
+
+abbrev pub initial : State
+initial = record {
+  parent = record { pc = 0; regs = [ unknown, unknown, unknown, unknown, unknown,
+    unknown, unknown, unknown, unknown ] };
+  child = none; sleeping = false; stage = boot; memory = 0; visible = 0; status = active;
+}
+
+abbrev pub failed : State → State
+failed s = record s { status = fault }
+
+abbrev pub running : State → Bool
+running s = elim s.status [ active ↦ true | _ ↦ false ]
+
+abbrev pub runnable : State → Side → Bool
+runnable s reader = running s && not s.sleeping
+runnable s writer = running s && elim s.child [ some _ ↦ true | none ↦ false ]
+
+abbrev reg : CPU → ℕ → Reg
+reg c i = get_or c.regs i unknown
+
+abbrev is : CPU → ℕ → ℕ → Bool
+is c i n = elim (reg c i) [ number v ↦ eqb v n | _ ↦ false ]
+
+abbrev pointer : CPU → ℕ → Bool
+pointer c i = elim (reg c i) [ page ↦ true | _ ↦ false ]
+
+abbrev is_reader : Side → Bool
+is_reader reader = true
+is_reader writer = false
+
+abbrev allocated : O.Outcome → State → Bool
+allocated O.refused _ = false
+allocated _ s = elim s.stage [ boot ↦ false | _ ↦ true ]
+
+abbrev spawned : O.Outcome → State → Bool
+spawned O.success s = elim s.stage [ cloned ↦ true | _ ↦ false ]
+spawned _ _ = false
+
+abbrev at : CPU → ℕ → CPU
+at c pc = record c { pc = pc }
+
+abbrev next : CPU → CPU
+next c = at c (suc c.pc)
+
+abbrev put : CPU → ℕ → Reg → CPU
+put c i v = record (next c) { regs = set c.regs i v }
+
+abbrev write : State → Side → CPU → State
+write s reader c = record s { parent = c }
+write s writer c = record s { child = some c }
+
+abbrev pub fetch : List ℕ → CPU → ℕ
+fetch code c = get_or code c.pc 0
+
+-- Kernel transitions. clone returns a positive tid to the parent and zero
+-- to the child with the same next PC. SP is unobservable in this fragment.
+abbrev mapping : O.Outcome → State → CPU → State
+mapping result s c = elim s.stage [
+  | boot ↦ cond (is c 0 0 && is c 1 4096 && is c 2 3 && is c 3 34
+          && is c 4 0xffffffffffffffff && is c 5 0)
+      (record s { stage = mapped; memory = 0; visible = 0;
+        parent = put c 0 (elim result [ O.refused ↦ negative | _ ↦ page ]) })
+      (failed s)
+  | _ ↦ failed s
+]
+
+abbrev cloning : O.Outcome → State → CPU → State
+cloning result s c = elim s.stage [
+  | mapped ↦ cond (allocated result s && is c 0 0x50f00 && is c 1 0
+          && is c 2 0 && is c 3 0 && is c 4 0)
+      (elim result [
+        | O.success ↦ record s {
+            stage = cloned; parent = put c 0 tid; child = some (put c 0 (number 0)) }
+        | _ ↦ record s { stage = cloned; parent = put c 0 negative }
+      ])
+      (failed s)
+  | _ ↦ failed s
+]
+
+-- A private FUTEX_WAIT snapshots and compares the current word and queues
+-- the reader atomically. Mismatch is immediate. A spurious return or EINTR
+-- may unblock a queued reader independently. A wake never forces an
+-- acquire to observe the write. Publication is a separate transition.
+-- The overwritten return register
+-- is unknown, so no branch or data access can rely on the specific errno.
+abbrev futex : O.Outcome → State → Side → CPU → State
+futex result s who c = cond (spawned result s && pointer c 0 && is c 3 0)
+    (elim who [
+      | reader ↦ cond (is c 1 128 && is c 2 0)
+          (record s { parent = put c 0 unknown; sleeping = eqb s.memory 0 })
+          (failed s)
+      | writer ↦ cond (is c 1 129 && is c 2 1)
+          (record s { child = some (put c 0 unknown); sleeping = false })
+          (failed s)
+    ]) (failed s)
+
+abbrev service : O.Outcome → State → Side → CPU → State
+service result s who c =
+    cond (is c 8 222 && is_reader who) (mapping result s c)
+    (cond (is c 8 220 && is_reader who) (cloning result s c)
+    (cond (is c 8 98) (futex result s who c)
+    (cond (is c 8 93 && not (is_reader who) && is c 0 0) (record s { child = none })
+    (cond (is c 8 94 && is_reader who)
+        (elim (reg c 0) [ number n ↦ record s { status = exited (n % 256) } | _ ↦ failed s ])
+        (failed s)))))
+
+-- Linux low-half page and positive tid have bit 63 clear. Error returns
+-- have bit 63 set. No other bits of these abstract tokens may be inspected.
+abbrev tbnz : State → Side → CPU → ℕ → State
+tbnz s who c off = elim (reg c 0) [
+  | negative ↦ write s who (at c (c.pc + off))
+  | page ↦ write s who (next c)
+  | tid ↦ write s who (next c)
+  | number n ↦ write s who (at c (cond (ltb n 0x8000000000000000) (suc c.pc) (c.pc + off)))
+  | _ ↦ failed s
+]
+
+abbrev pub release : ℕ → Bool
+release w = eqb w 0x889ffcc1 || eqb w 0xb8e100c0 || eqb w 0xb8e180c0 || eqb w 0x88e0fcc1
+
+abbrev pub expects_zero : CPU → Bool
+expects_zero c = is c 0 0
+
+-- LDADDAL, SWPAL and CASAL return the old word in W0. CASAL also reads
+-- W0 before overwriting it. On a mismatch the memory value is unchanged.
+abbrev exchange : State → CPU → ℕ → ℕ → State
+exchange s c w v =
+    let old = s.memory in
+    let update : ℕ → State = λ value. record s {
+      memory = value % 0x100000000; child = some (put c 0 (number old)) } in
+    cond (eqb w 0xb8e100c0) (update (old + v))
+    (cond (eqb w 0xb8e180c0) (update v)
+    (cond (eqb w 0x88e0fcc1)
+      (elim (reg c 0) [
+        | number expected ↦ update (cond (eqb (expected % 0x100000000) old) v old)
+        | _ ↦ failed s
+      ]) (failed s)))
+
+-- The atomic operations use a single aligned 32-bit location.
+-- A reader can continue to see the initial word until publication. The
+-- writer reads the coherence head, even while the reader's view lags it.
+abbrev atomic : O.Outcome → State → Side → CPU → ℕ → State
+atomic result s who c w =
+    cond (spawned result s && pointer c 6)
+      (elim who [
+        | reader ↦ cond (eqb w 0x88dffcc0) (write s reader (put c 0 (number s.visible))) (failed s)
+        | writer ↦ elim (reg c 1) [
+            | number v ↦ cond (eqb w 0x889ffcc1)
+                (record s { memory = v % 0x100000000; child = some (next c) })
+                (exchange s c w v)
+            | _ ↦ failed s
+          ]
+      ]) (failed s)
+
+abbrev movz : ℕ → Bool
+movz w = (eqb (w / 0x200000) (0xd2800000 / 0x200000)
+    || eqb (w / 0x200000) (0x52800000 / 0x200000)) && ltb (w % 32) 9
+
+abbrev instruction : O.Outcome → State → Side → CPU → ℕ → State
+instruction result s who c w =
+    let update = write s who in
+    cond (movz w) (update (put c (w % 32) (number (w / 32 % 65536))))
+    (cond (eqb w 0x92800004) (update (put c 4 (number 0xffffffffffffffff)))
+    (cond (eqb w 0x72a000a0)
+        (elim (reg c 0) [ number n ↦ update (put c 0 (number (0x50000 + n % 65536)))
+                        | _ ↦ failed s ])
+    (cond (eqb w 0xaa0003e6) (update (put c 6 (reg c 0)))
+    (cond (eqb w 0xaa0603e0) (update (put c 0 (reg c 6)))
+    (cond (eqb w 0xd4000001) (service result s who c)
+    (cond (eqb w 0xb7f80260) (tbnz s who c 19)
+    (cond (eqb w 0xb7f80160) (tbnz s who c 11)
+    (cond (eqb w 0xb4000180)
+        (elim (reg c 0) [ tid ↦ update (next c)
+             | number n ↦ update (cond (eqb n 0) (at c (c.pc + 12)) (next c))
+             | _ ↦ failed s ])
+    (cond (eqb w 0x35000100)
+        (elim (reg c 0) [ number n ↦ update
+              (cond (eqb (n % 0x100000000) 0) (next c) (at c (c.pc + 8)))
+             | _ ↦ failed s ])
+    (cond (eqb w 0x17fffffb && leb 5 c.pc) (update (at c (c.pc - 5)))
+    (cond (eqb w 0x14000002) (update (at c (c.pc + 2)))
+        (atomic result s who c w))))))))))))
+
+abbrev perform : List ℕ → O.Outcome → State → Action → State
+perform code result s (issue reader) = cond s.sleeping s
+    (instruction result s reader s.parent (fetch code s.parent))
+perform code result s (issue writer) = elim s.child [
+  | some c ↦ instruction result s writer c (fetch code c)
+  | none ↦ s
+]
+perform _ _ s interrupt = record s { sleeping = false }
+perform _ _ s publish = record s { visible = s.memory }
+perform _ _ s _ = s
+
+abbrev pub step : List ℕ → O.Outcome → State → Action → State
+step code result s a = cond (running s) (perform code result s a) s
+
+abbrev pub level : State → ℕ
+level s = elim s.status [
+  | exited _ ↦ 3
+  | _ ↦ elim s.stage [ boot ↦ 0 | mapped ↦ 1 | cloned ↦ 2 ]
+]
+
+abbrev pub defined : State → Bool
+defined s = elim s.status [ fault ↦ false | _ ↦ true ]
+
+abbrev pub subset : List ℕ → O.Outcome → State → Bool
+subset code outcome s = defined (step code outcome s (issue reader))
+    && defined (step code outcome s (issue writer))
+
+abbrev right : List ℕ → O.Outcome → State → CPU → Bool
+right code outcome s c =
+    let w = fetch code c in
+    let atomic_word = release w || eqb w 0x88dffcc0 in
+    ltb c.pc (length code)
+    && cond atomic_word (pointer c 6 && allocated outcome s) true
+    && cond (eqb w 0xd4000001 && is c 8 98) (pointer c 0 && allocated outcome s) true
+
+abbrev pub authorized : List ℕ → O.Outcome → State → Bool
+authorized code result s = cond (running s)
+    (right code result s s.parent
+      && elim s.child [ some c ↦ right code result s c | none ↦ true ]) true
+
+abbrev no_pointer : List Reg → Bool
+no_pointer [] = true
+no_pointer (page ∷ _) = false
+no_pointer (_ ∷ tail) = no_pointer tail
+
+abbrev pub waits : O.Outcome → State → Bool
+waits result s =
+    (allocated result s || no_pointer s.parent.regs)
+    && (spawned result s || elim s.child [ some _ ↦ false | none ↦ true ])
+    && (not s.sleeping || allocated result s)

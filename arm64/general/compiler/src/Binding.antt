@@ -1,0 +1,148 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The symbol addresses and ABI constants are explicit linker inputs.
+-- Each emitted instruction must match the word from the linked text.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌+◌, ◌*◌
+use ArmTranslation.Layout as A
+use RattleLanguage.Syntax as M
+use ArmTranslation.Dispatch as D
+use ArmTranslation.Lower as L
+use RattleArmLinux as F
+from RattleReference.Encoding.BuiltIn use Definition, of_code
+from RattleReference.Names.Items use Items, item, listed
+from RattleReference.Program.Crates use main_id
+from RattleReference.Prelude use
+    Text, Outcome, accepted, refused, filter_map, some, none, pure, ◌>>=◌
+from native.Bool use ltb, leb, eqb
+from native.List use length
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.List use List, map, [], ◌∷◌
+from std.Option use Option
+from std.Path use ◌≡◌
+
+abbrev pub Piece : Type 0
+Piece = ℕ × ℕ × List ℕ
+
+abbrev pub Imports : Type 0
+Imports = List (ℕ × Text)
+
+pub record Manifest : Type 0 where
+  pub entry : ℕ
+  pub dispatch : ℕ
+  pub jobs : List (ℕ × ℕ)
+  pub addresses : A.Link
+
+pub record TextSection : Type 0 where
+  pub imports : Imports
+  pub names : List (ℕ × Text)
+  pub first : ℕ
+  pub signatures : Bool
+  pub main : ℕ
+  pub workers : List ℕ
+  pub functions : List Piece
+
+abbrev pub trap : Manifest → ℕ
+trap m = m.dispatch + 2 + 2 * length m.jobs
+
+abbrev piece : Manifest → Definition → Piece
+piece m (of_code id f) = (id, m.addresses.symbol id, L.function m.addresses id f)
+piece _ _ = (0, 0, [ A.invalid ])
+
+abbrev names : Items → List Definition → List (ℕ × Text)
+names items defs = filter_map
+    (elim [ of_code id _ ↦ some (id, (item items id).name) | _ ↦ none ]) defs
+
+abbrev callable : Bool → List M.Ty → M.Ty → Bool
+callable false [] (M.int M.u8) = true
+callable true [ M.int M.u64 ] (M.int M.u64) = true
+callable _ _ _ = false
+
+abbrev found : Bool → ℕ → List Definition → Bool
+found _ _ [] = false
+found mode id ((of_code j f) ∷ rest) = cond (eqb id j)
+    (eqb f.generics.parameter_count 0 && callable mode f.parameters f.result)
+    (found mode id rest)
+found mode id (_ ∷ rest) = found mode id rest
+
+abbrev signatures : List Definition → List (ℕ × ℕ) → Bool
+signatures _ [] = true
+signatures defs ((_, id) ∷ rest) = found true id defs && signatures defs rest
+
+abbrev pub translate : Text → Text → Manifest → Outcome TextSection
+translate api src m =
+    elim ((F.frontend api src >>= λ p. main_id p >>= λ first.
+      let section : TextSection = record {
+        imports = filter_map (λ it. cond it.is_extern (some (it.id, it.name)) none) (listed p.items);
+        names = names p.items p.definitions;
+        first = first;
+        signatures = found false first p.definitions && signatures p.definitions m.jobs;
+        main = A.far 0x14000000 m.entry (m.addresses.symbol first);
+        workers = L.dispatcher m.addresses m.dispatch m.jobs;
+        functions = map (piece m) p.definitions;
+      } in pure section) tt) [
+        | accepted (out, _) ↦ accepted out
+        | refused issue ↦ refused issue
+      ]
+
+abbrev pub fits : List ℕ → Bool
+fits [] = true
+fits (x ∷ xs) = ltb x A.invalid && fits xs
+
+abbrev complete : List Piece → Bool
+complete [] = true
+complete ((_, pc, words) ∷ rest) = ltb pc A.invalid && fits words && complete rest
+
+-- Recognize worker and worker_<decimal> in the compiler's resolved names.
+abbrev number : ℕ → Text → Option ℕ
+number k [] = some k
+number k (c ∷ cs) = cond (leb 48 c && ltb c 58) (number (k * 10 + (c - 48)) cs) none
+
+abbrev pub worker : Text → Option ℕ
+worker [ w, o, r, k, e, z ] = cond
+    (eqb w 119 && eqb o 111 && eqb r 114 && eqb k 107 && eqb e 101 && eqb z 114) (some 0) none
+worker (w ∷ o ∷ r ∷ k ∷ e ∷ z ∷ u ∷ c ∷ tail) = cond
+    (eqb w 119 && eqb o 111 && eqb r 114 && eqb k 107 && eqb e 101 && eqb z 114 && eqb u 95)
+      (number 0 (c ∷ tail)) none
+worker _ = none
+
+abbrev has : ℕ → ℕ → List (ℕ × ℕ) → Bool
+has _ _ [] = false
+has key id ((k, i) ∷ xs) = (eqb k key && eqb i id) || has key id xs
+
+abbrev subset : List (ℕ × ℕ) → List (ℕ × ℕ) → Bool
+subset [] _ = true
+subset ((key, id) ∷ rest) other = has key id other && subset rest other
+
+abbrev fresh : ℕ → List (ℕ × ℕ) → Bool
+fresh _ [] = true
+fresh key ((k, _) ∷ tail) = cond (eqb key k) false (fresh key tail)
+
+abbrev unique : List (ℕ × ℕ) → Bool
+unique [] = true
+unique ((k, _) ∷ tail) = fresh k tail && unique tail
+
+abbrev pub routes : List (ℕ × Text) → List (ℕ × ℕ)
+routes xs = filter_map (λ pair. elim (worker pair.1) [
+    | none ↦ none
+    | some key ↦ some (key, pair.0)
+  ]) xs
+
+abbrev pub covers : Manifest → TextSection → Bool
+covers m out = let table = routes out.names in
+    unique m.jobs && subset table m.jobs && subset m.jobs table
+
+pub record Checked (api src : Text) (m : Manifest) (result : TextSection) : Type 0 where
+  pub text : translate api src m ≡ accepted result
+  pub abi : result.signatures ≡ true
+  pub arrival : D.main m.entry result.main ≡ m.addresses.symbol result.first
+  pub target : m.addresses.trap ≡ trap m
+  pub entry : ltb result.main A.invalid ≡ true
+  pub dispatch : fits result.workers ≡ true
+  pub words : complete result.functions ≡ true
+  pub resolved : covers m result ≡ true
+  pub prologue : D.checked m.addresses m.dispatch result.workers m.jobs ≡ true
+
+pub routing : {api src : Text} {m : Manifest} {out : TextSection}
+    → Checked api src m out → (key payload : ℕ) →
+      D.run m.dispatch out.workers key payload ≡ D.route m.addresses m.jobs key payload
+routing {m = m} {out = out} ok key payload =
+    D.correct m.addresses key payload m.dispatch out.workers m.jobs ok.prologue

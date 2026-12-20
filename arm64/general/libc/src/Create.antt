@@ -1,0 +1,228 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Ordinary joinable pthread creation after descriptor/stack allocation.
+from GlibcJoin.Machine use CPU, run, put, store, syscall, boundary, resume
+from GlibcJoin.Join use pd, self, stack, tid, initial, back, dest
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Path use refl, ◌≡◌
+
+abbrev frame : ℕ
+frame = stack - 352
+abbrev args : ℕ
+args = frame - 176
+abbrev pub callback : ℕ
+callback = 0x880e40
+
+abbrev prepared : ℕ → CPU
+prepared arg =
+    let c = put (put (put (initial 0x85dd0) 31 frame) 19 0x480000) 20 (frame + 88) in
+    let c = put (put (put c 22 0) 24 pd) 25 0x80ea60 in
+    let c = put (put c 27 self) 28 0x1000000 in
+    let c = store (store c (frame + 248) 0xabad1dea) (frame + 264) back in
+    let c = store (store c (frame + 256) 0x80001d) dest 31337 in
+    let c = store (store c (frame + 272) 0x800013) (frame + 280) 0x800014 in
+    let c = store (store c (frame + 288) 0x800015) (frame + 296) 0x800016 in
+    let c = store (store c (frame + 304) 0x800017) (frame + 312) 0x800018 in
+    let c = store (store c (frame + 320) 0x800019) (frame + 328) 0x80001a in
+    let c = store (store c (frame + 336) 0x80001b) (frame + 344) 0x80001c in
+    let c = store (store c 0x1b02b8 1) 0x1b00a4 2 in
+    let c = store (store c (pd + 1080) callback) (pd + 1088) arg in
+    let c = store (store c 0x1afe90 0x460000) 0x460018 4096 in
+    let c = store (store c 0x1afdd8 16) 0x1afd88 48 in
+    let c = store c 0x1affe8 8 in
+    let c = store (store c 0x1afe48 0x400010) 0x400010 0xfeed1234 in
+    let c = store (store c 0x1afdc8 40) 0x1afdb8 24 in
+    let c = store (store c 0x1afff8 32) (pd + 0x740) 0x490000 in
+    let c = store (store c 0x490000 0x491000) 0x491038 0x492000 in
+    let c = store (store c 0x491040 0x493000) 0x491050 0x494000 in
+    let c = store (store c 0x1b02bc 1) (pd + 268) 128 in
+    store c (pd + 1052) 1
+
+abbrev pub attempt : ℕ → CPU
+attempt arg = run 160 (prepared arg)
+
+pub clone : (arg : ℕ) → (attempt arg).pc ≡ 0xeba68
+clone arg = refl
+
+abbrev granted : ℕ → ℕ → CPU
+granted arg ret = let c = attempt arg in resume (store c tid 12345) c.pc ret
+
+abbrev mask : ℕ → CPU
+mask arg = run 180 (granted arg 12345)
+
+pub parent_mask : (arg : ℕ) → (mask arg).pc ≡ 0x85e14
+parent_mask arg = refl
+
+abbrev pub parent : ℕ → CPU
+parent arg = let c = mask arg in run 50 (resume c c.pc 0)
+
+pub parent_back : (arg : ℕ) → (parent arg).pc ≡ back
+parent_back arg = refl
+
+-- Three clone_args fields have the same address. pidfd is inactive.
+-- flags include CLONE_CHILD_CLEARTID, CLONE_PARENT_SETTID and CLONE_SETTLS.
+pub record Request (c : CPU) : Type 0 where
+  pub at_call : c.status ≡ syscall
+  pub after : c.pc ≡ 0xeba68
+  pub nr : c.reg 8 ≡ 435
+  pub address : c.reg 0 ≡ args
+  pub extent : c.reg 1 ≡ 88
+  pub flags : c.ram args ≡ 0x3d0f00
+  pub pidfd : c.ram (args + 8) ≡ tid
+  pub child_tid : c.ram (args + 16) ≡ tid
+  pub parent_tid : c.ram (args + 24) ≡ tid
+  pub signal : c.ram (args + 32) ≡ 0
+  pub base : c.ram (args + 40) ≡ 0x1000000
+  pub size : c.ram (args + 48) ≡ 0x80ea60
+  pub tls : c.ram (args + 56) ≡ pd + 0x740
+  pub set_tid : c.ram (args + 64) ≡ 0
+  pub count : c.ram (args + 72) ≡ 0
+  pub cgroup : c.ram (args + 80) ≡ 0
+
+pub request : (arg : ℕ) → Request (attempt arg)
+request arg = record {
+  at_call = refl; after = refl; nr = refl; address = refl; extent = refl;
+  flags = refl; pidfd = refl; child_tid = refl; parent_tid = refl;
+  signal = refl; base = refl; size = refl; tls = refl; set_tid = refl;
+  count = refl; cgroup = refl;
+}
+
+pub success : (arg : ℕ) → ((mask arg).reg 8 ≡ 135) × ((mask arg).status ≡ syscall)
+    × ((parent arg).status ≡ boundary) × ((parent arg).reg 0 ≡ 0)
+    × ((parent arg).ram tid ≡ 12345) × ((parent arg).reg 31 ≡ stack)
+success arg = (refl, refl, refl, refl, refl, refl)
+
+-- The child receives its kernel-supplied SP and TP directly from clone_args.
+abbrev child : ℕ → CPU
+child arg =
+    let c = granted arg 0 in
+    let b = c.ram (args + 40) in
+    let n = c.ram (args + 48) in
+    record (put c 31 (b + n)) { tp = c.ram (args + 56) }
+
+-- The parent begins the join and blocks before the child is first
+-- scheduled. The worker sees the entire parent memory, including the
+-- active join frame. TLS, SP and registers remain thread-local.
+abbrev pub waiting : ℕ → ℕ → CPU
+waiting arg ptr = run 240 (put (resume (parent arg) 0x86ff0 pd) 1 ptr)
+
+abbrev format : ℕ → ℕ → CPU
+format ptr arg = run 160 (record (child arg) { ram = (waiting arg ptr).ram })
+
+abbrev call : CPU → ℕ → CPU
+call c value = run 160 (resume c (c.reg 30) value)
+
+abbrev tunable : ℕ → ℕ → CPU
+tunable ptr arg = call (format ptr arg) 0
+
+abbrev rseq : ℕ → ℕ → CPU
+rseq ptr arg = let c = tunable ptr arg in call (store c (c.reg 1) 0) 0
+
+abbrev continue : CPU → CPU
+continue c = run 160 (resume c c.pc 0)
+
+abbrev robust : ℕ → ℕ → CPU
+robust ptr arg = continue (rseq ptr arg)
+
+abbrev signals : ℕ → ℕ → CPU
+signals ptr arg = continue (robust ptr arg)
+
+abbrev pub worker : ℕ → ℕ → CPU
+worker ptr arg = continue (signals ptr arg)
+
+pub starts : (arg : ℕ)
+    → ((format 0 arg).pc ≡ 0x55660) × ((tunable 0 arg).pc ≡ 0x27c80)
+    × ((rseq 0 arg).pc ≡ 0x857e4) × ((robust 0 arg).pc ≡ 0x85558)
+    × ((signals 0 arg).pc ≡ 0x855b4) × ((worker 0 arg).pc ≡ callback)
+    × ((worker 0 arg).reg 0 ≡ arg)
+starts arg = (refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub publish : ℕ → ℕ → ℕ → CPU
+publish ptr arg a = call (worker ptr arg) a
+
+pub stored : (arg a : ℕ) → ((publish 0 arg a).pc ≡ 0x99610)
+    × ((publish 0 arg a).ram (pd + 1064) ≡ a)
+stored arg a = (refl, refl)
+
+abbrev block : ℕ → ℕ → ℕ → CPU
+block ptr arg a = call (publish ptr arg a) 0
+
+abbrev discard : ℕ → ℕ → ℕ → CPU
+discard ptr arg a = continue (block ptr arg a)
+
+abbrev pub leave : ℕ → ℕ → ℕ → CPU
+leave ptr arg a = continue (discard ptr arg a)
+
+pub exit : (arg a : ℕ) → ((block 0 arg a).pc ≡ 0x8564c) × ((discard 0 arg a).pc ≡ 0xe6fcc)
+    × ((leave 0 arg a).pc ≡ 0x85720) × ((leave 0 arg a).status ≡ syscall)
+    × ((leave 0 arg a).reg 8 ≡ 93) × ((leave 0 arg a).reg 0 ≡ 0)
+    × ((leave 0 arg a).ram (pd + 1064) ≡ a) × ((leave 0 arg a).ram (pd + 264) ≡ 16)
+exit arg a = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Every ABI boundary used by the child simulation is identified at its
+-- actual return site. These helper calls continue by their contracts.
+abbrev helper : CPU → ℕ → ℕ → Type 0
+helper c pc lr = (c.status ≡ boundary) × (c.pc ≡ pc) × (c.reg 30 ≡ lr)
+
+abbrev trap : CPU → ℕ → ℕ → Type 0
+trap c after nr = (c.status ≡ syscall) × (c.pc ≡ after) × (c.reg 8 ≡ nr)
+
+pub record Child (ptr arg answer : ℕ) : Type 0 where
+  pub start : (child arg).reg 11 ≡ 0x85440
+  pub pd_arg : (child arg).reg 12 ≡ pd
+  pub query : helper (tunable ptr arg) 0x27c80 0xec7a0
+  pub snprintf : helper (format ptr arg) 0x55660 0x85518
+  pub robust_list : trap (robust ptr arg) 0x85558 99
+  pub registered : trap (rseq ptr arg) 0x857e4 293
+  pub mask_signals : trap (signals ptr arg) 0x855b4 135
+  pub dispatch : helper (worker ptr arg) callback 0x857bc
+  pub argument : (worker ptr arg).reg 0 ≡ arg
+  pub freeres : helper (publish ptr arg answer) 0x99610 0x855e8
+  pub result : (publish ptr arg answer).ram (pd + 1064) ≡ answer
+  pub block_signals : trap (block ptr arg answer) 0x8564c 135
+  pub madvise : trap (discard ptr arg answer) 0xe6fcc 233
+  pub exiting : trap (leave ptr arg answer) 0x85720 93
+  pub zero : (leave ptr arg answer).reg 0 ≡ 0
+  pub alive : (leave ptr arg answer).ram tid ≡ 12345
+  pub preserved : (leave ptr arg answer).ram (pd + 1064) ≡ answer
+  pub count : (leave ptr arg answer).ram 0x1b00a4 ≡ 1
+
+pub child_run : (ptr arg answer : ℕ) → Child ptr arg answer
+child_run ptr arg answer = record {
+  start = refl; pd_arg = refl;
+  query = (refl, refl, refl); snprintf = (refl, refl, refl);
+  robust_list = (refl, refl, refl); registered = (refl, refl, refl);
+  mask_signals = (refl, refl, refl); dispatch = (refl, refl, refl);
+  argument = refl; freeres = (refl, refl, refl); result = refl;
+  block_signals = (refl, refl, refl); madvise = (refl, refl, refl);
+  exiting = (refl, refl, refl); zero = refl; alive = refl;
+  preserved = refl; count = refl;
+}
+
+-- A worker writes the application job result and returns a null pointer.
+-- The result is distinct from both the pthread return slot and pd.result.
+abbrev pub callback_job : ℕ → ℕ → CPU
+callback_job arg v = store (worker 0 arg) (dest - 8) v
+
+abbrev pub leave_job : ℕ → ℕ → CPU
+leave_job arg v = continue (continue (call (call (callback_job arg v) 0) 0))
+
+pub job_exit : (arg v : ℕ)
+    → trap (leave_job arg v) 0x85720 93
+      × ((leave_job arg v).reg 0 ≡ 0)
+      × ((leave_job arg v).ram (pd + 1064) ≡ 0)
+      × ((leave_job arg v).ram (dest - 8) ≡ v)
+job_exit arg v = ((refl, refl, refl), refl, refl, refl)
+
+pub layout : (ptr arg a : ℕ)
+   → ((child arg).reg 31 ≡ pd - 0x740) × ((child arg).tp ≡ pd + 0x740)
+     × ((discard ptr arg a).reg 0 ≡ 0x1000000)
+     × ((discard ptr arg a).reg 1 ≡ 8314880) × ((discard ptr arg a).reg 2 ≡ 4)
+layout ptr arg a = (refl, refl, refl, refl, refl)
+
+
+pub registration : (ptr arg : ℕ)
+    → ((rseq ptr arg).reg 0 ≡ pd + 0x720)
+      × ((rseq ptr arg).reg 1 ≡ 32) × ((rseq ptr arg).reg 2 ≡ 0)
+      × ((rseq ptr arg).reg 3 ≡ 0xd428bc00)
+      × ((robust ptr arg).reg 0 ≡ pd + 224) × ((robust ptr arg).reg 1 ≡ 24)
+registration ptr arg = (refl, refl, refl, refl, refl, refl)

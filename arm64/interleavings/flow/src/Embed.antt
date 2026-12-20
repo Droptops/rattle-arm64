@@ -1,0 +1,111 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Every old scheduler has a graph-backed realization. The state is
+-- identical on this embedding, while loads may also independently jump.
+from Prim.Native.Nat use ℕ, suc, ◌<◌, ◌≤◌
+use ArmFlow.Step as T
+use ArmFlow.Schedule as S
+use ArmFlow.Witness as W
+use ArmFlow.Packets as X
+use ManyArm.Machine as M
+use ManyArm.Schedule as Old
+use ManyArm.Observation as B
+use RattleManyFair.Observation as O
+from ManyArm.Machine use Action, PC, Pool, State, issue, add, parent, publish, wake, retire, entry, fork, finish, stopped, poll, compare, parked, load, idle, interrupt, kill
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use Bool, true, false, cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub pick : Pool → T.Kind → ℕ
+pick _ T.unchanged = 0
+pick p T.acquire = p.seen
+pick p T.atomic = p.word
+
+pub same : (s : State) (k : T.Kind) → T.prep s k (pick s.pool k) ≡ s
+same _ T.unchanged = refl
+same _ T.acquire = refl
+same _ T.atomic = refl
+
+active : (p : Pool) → cond (ltb p.word p.made) T.atomic T.unchanged ≡ T.atomic → p.word < p.made
+active p = cases (ltb p.word p.made) refl
+  where
+    cases : (b : Bool) → ltb p.word p.made ≡ b → cond b T.atomic T.unchanged ≡ T.atomic → p.word < p.made
+    cases true h _ = (ltb-eq-true_iff _ _).0 h
+    cases false _ bad = cc only bad
+
+pub can_add : (a : Action) (pc : PC) (p : Pool) → T.select a pc p ≡ T.atomic → p.word < p.made
+can_add (issue add) entry p h = active p h
+can_add (issue add) fork p h = active p h
+can_add (issue add) (poll _) p h = active p h
+can_add (issue add) (finish _) p h = active p h
+can_add (issue add) (stopped _) _ bad = cc only bad
+can_add (issue parent) entry _ bad = cc only bad
+can_add (issue parent) fork _ bad = cc only bad
+can_add (issue parent) (poll load) _ bad = cc only bad
+can_add (issue parent) (poll parked) _ bad = cc only bad
+can_add (issue parent) (poll compare) _ bad = cc only bad
+can_add (issue parent) (finish _) _ bad = cc only bad
+can_add (issue parent) (stopped _) _ bad = cc only bad
+can_add (issue wake) _ _ bad = cc only bad
+can_add (issue retire) _ _ bad = cc only bad
+can_add (issue publish) _ _ bad = cc only bad
+can_add interrupt _ _ bad = cc only bad
+can_add kill _ _ bad = cc only bad
+can_add idle _ _ bad = cc only bad
+
+pub any_read : (p : Pool) (v : ℕ) → p.seen ≤ v → v ≤ p.word → p.word < X.width
+    → T.Legal p T.acquire v
+any_read p v lo hi small =
+    (W.packet p.word v hi small, suc p.word, small, W.sample p.word v hi small p.seen lo,
+     sym (W.result p.word v hi small))
+
+abbrev example : ℕ → Pool
+example floor = record { made = 2; word = 2; wakes = 2; retired = 0; seen = floor }
+
+pub lag : T.Legal (example 0) T.acquire 1
+lag = any_read (example 0) 1 omega omega omega
+
+pub leap : T.Legal (example 0) T.acquire 2
+leap = any_read (example 0) 2 omega omega omega
+
+pub access_ok : (p : Pool) (k : T.Kind) → p.seen ≤ p.word → p.word < X.width
+    → (k ≡ T.atomic → suc p.word < X.width) → T.Legal p k (pick p k)
+access_ok p T.unchanged _ _ _ = tt
+access_ok p T.acquire le small _ = any_read p p.seen omega le small
+access_ok p T.atomic _ _ space =
+    let small = space refl in
+    let b = W.packet (suc p.word) 0 omega small in
+    (b, small, sym (b.legal.value (b.f (suc p.word)) (b.fetch p.word omega)
+     ∙ ap b.p.stored (X.previous (suc p.word) b p.word omega)
+     ∙ X.content (suc p.word) b small p.word omega))
+
+mod _ (n : ℕ) (pos : 0 < n) (small : n < X.width) (o : O.Outcome)
+    (valid : O.admissible n o) (r : Old.Run) where
+  abbrev now : ℕ → State
+  now = Old.state n o r
+
+  abbrev tag : ℕ → T.Kind
+  tag t = T.kind (now t) (r.choice t)
+
+  abbrev pub embed : T.Run n o
+  embed = record {
+    schedule = r; state = now; value = λ t. pick (now t).pool (tag t);
+    first = refl;
+    events = λ t.
+        let h = B.bounds n pos o valid r small t in
+        let le = (Old.holds n o r pos valid t).workers.reads in
+        access_ok (now t).pool (tag t) le h.2
+            (λ eq. omega only (small, h.3 (can_add (r.choice t) (now t).pc (now t).pool eq)));
+    next = λ t. ap (λ s. M.step n o s (r.choice t)) (sym (same (now t) (tag t)));
+  }
+
+  lift : {a : M.Agent} {t : ℕ} → Old.Eventually n o r a t → S.Eventually n o embed a t
+  lift (Old.disabled t h) = S.disabled t h
+  lift (Old.killed t h) = S.killed t h
+  lift (Old.served t h) = S.served t h
+  lift (Old.later t ev) = S.later t (lift ev)
+
+  pub fair : Old.Fair n o r → S.Fair n o embed
+  fair h a t = lift (h a t)
+
+  pub alive : Old.Alive n o r → S.Alive n o embed
+  alive h = h

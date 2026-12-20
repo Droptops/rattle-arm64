@@ -1,0 +1,133 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Positions and branch displacements are measured in aligned words.
+-- Out-of-range encodings produce a value outside the ELF32 word domain.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌
+from native.Bool use eqb, ltb, leb
+from native.List use get_or, length
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub invalid : ℕ
+invalid = 0x100000000
+
+pub record Link : Type 0 where
+  pub trap : ℕ
+  pub symbol : ℕ → ℕ
+  pub checks : ℕ → List (ℕ × ℕ)
+
+pub record Block : Type 0 where
+  pub size : ℕ
+  pub at : ℕ → ℕ → List ℕ → List ℕ
+
+abbrev pub raw : List ℕ → Block
+raw words = record { size = length words; at = λ _ _ _. words }
+
+abbrev pub op : ℕ → Block
+op w = raw [ w ]
+
+abbrev pub empty : Block
+empty = raw []
+
+infixr 20 ◌▷◌
+abbrev pub ◌▷◌ : Block → Block → Block
+a ▷ b = record {
+  size = a.size + b.size;
+  at = λ pc ret exits. a.at pc ret exits ++ b.at (pc + a.size) ret exits;
+}
+
+abbrev pub displacement : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+displacement base scale half pc dst =
+    cond (ltb dst (pc + half) && leb pc (dst + half) && ltb dst invalid)
+        (base + scale * ((dst + 2 * half - pc) % (2 * half))) invalid
+
+abbrev pub far : ℕ → ℕ → ℕ → ℕ
+far bits = displacement bits 1 0x2000000
+
+abbrev pub near : ℕ → ℕ → ℕ → ℕ
+near bits = displacement bits 32 0x40000
+
+abbrev pub relative : (ℕ → ℕ → List ℕ → ℕ) → Block
+relative encode = record { size = 1; at = λ pc ret xs. [ encode pc ret xs ] }
+
+abbrev pub fault : Link → ℕ → Block
+fault link bits = relative (λ pc _ _. near bits pc link.trap)
+
+abbrev pub jump : ℕ → Block
+jump dst = relative (λ pc _ _. far 0x14000000 pc dst)
+
+abbrev pub link_to : ℕ → Block
+link_to dst = relative (λ pc _ _. far 0x94000000 pc dst)
+
+abbrev pub epilogue : Block
+epilogue = relative (λ pc ret _. far 0x14000000 pc ret)
+
+abbrev pub leave : ℕ → Block
+leave i = relative (λ pc _ xs. far 0x14000000 pc (get_or xs i invalid))
+
+abbrev pub block : Block → Block
+block b = record {
+  size = b.size;
+  at = λ pc ret xs. b.at pc ret ((pc + b.size) ∷ xs);
+}
+
+abbrev pub loop : Block → Block
+loop b = record {
+  size = b.size + 1;
+  at = λ pc ret xs. b.at pc ret (pc ∷ xs) ++ [ far 0x14000000 (pc + b.size) pc ];
+}
+
+abbrev pub choose : Block → Block → Block
+choose left right =
+    relative (λ pc _ _. near 0x34000009 pc (pc + 2 + left.size))
+    ▷ left ▷ relative (λ pc _ _. far 0x14000000 pc (pc + 1 + right.size)) ▷ right
+
+abbrev pub high : ℕ → ℕ → ℕ → Block
+high r k limb = cond (eqb limb 0) empty (op (0xf2800000 + k * 0x200000 + limb * 32 + r))
+
+abbrev pub mov : ℕ → ℕ → Block
+mov r n = op (0xd2800000 + 32 * (n % 65536) + r)
+    ▷ high r 1 (n / 65536 % 65536)
+    ▷ high r 2 (n / 4294967296 % 65536)
+    ▷ high r 3 (n / 281474976710656 % 65536)
+
+abbrev pub flag : ℕ → ℕ → ℕ
+flag n i = 8 * n + i
+
+abbrev pub frame : ℕ → ℕ
+frame n = (9 * n + 15) / 16 * 16
+
+abbrev pub write : ℕ → ℕ → ℕ → Block
+write n i r = raw [ 0xf90003e0 + 1024 * i + r, 0x5280002c, 0x390003ec + 1024 * flag n i ]
+
+abbrev pub read : Link → ℕ → ℕ → ℕ → Block
+read link n i r = op (0x394003ec + 1024 * flag n i)
+    ▷ fault link 0x3400000c ▷ op (0xf94003e0 + 1024 * i + r)
+
+abbrev pub clear : ℕ → ℕ → Block
+clear n i = op (0x390003ff + 1024 * flag n i)
+
+abbrev pub save : ℕ → ℕ → ℕ → Block
+save _ _ zero = empty
+save n i (suc k) = write n i i ▷ save n (suc i) k
+
+abbrev pub reset : ℕ → ℕ → ℕ → Block
+reset _ _ zero = empty
+reset n i (suc k) = clear n i ▷ reset n (suc i) k
+
+abbrev pub check_width : Link → ℕ → Block
+check_width link bits = cond (eqb bits 64) empty
+    (op (cond (eqb bits 0) 0xaa0903eb (0xd340fd2b + bits * 65536)) ▷ fault link 0xb500000b)
+
+abbrev pub before : Link → List (ℕ × ℕ) → Block
+before _ [] = empty
+before link ((r, v) ∷ rest) =
+    mov 11 v ▷ op (0xeb0b001f + 32 * r) ▷ fault link 0x54000001 ▷ before link rest
+
+abbrev pub prologue : ℕ → ℕ → Block
+prologue args locals =
+    let n = args + locals in
+    raw [ 0xa9bf7bfd, 0x910003fd, 0xd10003ff + 1024 * frame n ]
+      ▷ save n 0 args ▷ reset n args locals
+
+abbrev pub finish : ℕ → Block
+finish n = raw [ 0x910003ff + 1024 * frame n, 0xa8c17bfd, 0xd65f03c0 ]

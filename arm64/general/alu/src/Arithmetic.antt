@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Unsigned 64-bit ADDS/B.CS and SUBS/B.CC against upstream strict operators.
+from ArmALU.Branch use Near
+from ArmALU.Execute use Correct, jump, limit, next, observe, taken, value
+use ArmTranslation.Layout as A
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use negsuc, pos
+use RattleLanguage.Operators as O
+use RattleLanguage.Syntax as M
+use RattleLanguage.Value as V
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub fits : (x : ℕ) → x < limit → V.fits M.u64 (pos x) ≡ true
+fits x h = λ i.
+    (leb-eq-true_iff 0 (x + 0)).1 omega i
+    && (leb-eq-true_iff (x + 0) (limit - 1)).1 (omega only h) i
+
+pub overflow : (x : ℕ) → limit ≤ x → V.fits M.u64 (pos x) ≡ false
+overflow x h = λ i.
+    (leb-eq-true_iff 0 (x + 0)).1 omega i
+    && (leb-eq-false_iff (x + 0) (limit - 1)).1 (omega only h) i
+
+pub exact : (dst x : ℕ) → x < limit → observe dst (O.exact M.u64 (pos x)) ≡ next x
+exact dst x h = ap (λ b. observe dst (cond b (some (value x)) none)) (fits x h)
+
+adds : (dst x : ℕ)
+    → cond (leb limit x) (jump dst) (next (x % limit)) ≡ observe dst (O.exact M.u64 (pos x))
+adds dst x = test (leb limit x) refl
+  where
+    test : (b : Bool)
+        → leb limit x ≡ b
+        → cond b (jump dst) (next (x % limit)) ≡ observe dst (O.exact M.u64 (pos x))
+    test true e = sym (
+        ap (λ b. observe dst (cond b (some (value x)) none))
+          (overflow x ((leb-eq-true_iff _ _).0 e)))
+    test false e =
+        let h = (leb-eq-false_iff _ _).0 e in ap next (mod-eq_of_lt h) ∙ sym (exact dst x h)
+
+subs : (dst x y : ℕ)
+    → x < limit
+    → cond (leb y x) (next ((x + limit - y) % limit)) (jump dst)
+      ≡ observe dst (O.binary_value (M.sub M.strict) (value x) (value y))
+subs dst x zero h =
+    ap (λ b. cond b (next ((x + limit - 0) % limit)) (jump dst)) ((leb-eq-true_iff _ _).1 omega)
+    ∙ ap next (omega only h)
+    ∙ sym (exact dst (x + 0) (omega only h))
+subs dst x (suc y) h = test (leb (suc y) x) refl
+  where
+    test : (b : Bool)
+        → leb (suc y) x ≡ b
+        → cond b (next ((x + limit - suc y) % limit)) (jump dst)
+          ≡ observe dst (O.exact M.u64 (cond b (pos (x - suc y)) (negsuc (suc y - suc x))))
+    test true e =
+        ap next (omega only (h, (leb-eq-true_iff _ _).0 e))
+        ∙ sym (exact dst (x - suc y) (omega only h))
+    test false _ =
+        let z = suc y - suc x in
+        let bad : V.fits M.u64 (negsuc z) ≡ false =
+          λ i. (leb-eq-false_iff (0 + suc z) 0).1 omega i && leb 0 ((limit - 1) + suc z) in
+        sym (ap (λ b. observe dst (cond b (some (V.int M.u64 (negsuc z))) none)) bad)
+
+mod _ (link : A.Link) (pc ret : ℕ) (exits : List ℕ) (x y : ℕ) (hx : x < limit) (hy : y < limit)
+    (near : Near (pc + 1) link.trap) where
+  pub add : Correct link (M.add M.strict) pc ret exits x y
+  add =
+      taken 2 (pc + 1) link.trap omega near (leb limit (x + y)) ((x + y) % limit)
+      ∙ adds link.trap (x + y)
+
+  pub sub : Correct link (M.sub M.strict) pc ret exits x y
+  sub =
+      taken 3 (pc + 1) link.trap omega near (leb y x) ((x + limit - y) % limit)
+      ∙ subs link.trap x y hx

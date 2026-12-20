@@ -1,0 +1,212 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Per-image Linux refinement for the closed Heap MIR program.
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+use HeapArm.Machine as M
+use HeapArm.Platform as P
+use HeapArm.Schedule as S
+use RattleArmProof.Backend as B
+use RattleArmProof.Fair as F
+use RattleArmProof.Image as I
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+use RattleArmLinuxProof.Heap as H
+from RattleArmLinuxProof.Model use program
+from RattleBehavior.Behavior use Behavior, HangingCalls, Status, Snapshot, IsSafe, exited, running
+use RattleHeapFair as A
+from RattleLinuxDescriptors.Table use Descriptors, IsRunFrom, stops
+from std.Bool use Bool, cond, false, true
+from native.Bool use leb, leb-eq-true_iff
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use some-injective
+from RattleLanguage.Syntax use Function, Ty, u8
+from std.Path use refl, ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub image : List ℕ
+image = I.elf M.code
+
+pub loaded : ELF.Loaded image M.code
+loaded = ELF.accept image M.code refl refl
+
+abbrev pub IsCompiledFrom : List ℕ → Type 0
+IsCompiledFrom = B.IsCompiledFrom P.platform L.defaults (program H.defs) 2
+
+mod _ (ok : Bool) where
+  abbrev moment : ℕ → Snapshot
+  moment n = P.observe (M.view (M.at_tick M.code ok n))
+
+  value_eq : (b : Bool) → cond b 7 1 ≡ A.value b
+  value_eq false = refl
+  value_eq true = refl
+
+  early : (n : ℕ) → n < 8 → moment n ≡ F.blank running
+  early n h = ap P.observe ((M.witness ok n).before h)
+
+  during : (n : ℕ) → 8 ≤ n → n < M.stop ok → moment n ≡ A.seen ok running
+  during n h k = ap P.observe ((M.witness ok n).during h k)
+
+  late : (n : ℕ) → M.stop ok ≤ n → moment n ≡ A.seen ok (exited (A.value ok))
+  late n h = ap P.observe ((M.witness ok n).after h)
+      ∙ ap (λ v. A.seen ok (exited v)) (value_eq ok)
+
+  tables : (fds : Descriptors) (n : ℕ) → IsRunFrom fds (moment n).trace
+  tables fds n = elim (S.split n 8) [
+    | inl h ↦ subst (λ s. IsRunFrom fds s.trace) (sym (early n h)) stops
+    | inr h ↦ elim (S.split n (M.stop ok)) [
+        | inl k ↦ subst (λ s. IsRunFrom fds s.trace) (sym (during n h k)) stops
+        | inr k ↦ subst (λ s. IsRunFrom fds s.trace) (sym (late n k)) stops
+      ]
+  ]
+
+  prefixes : (n : ℕ) → B.MayShow A.src (moment n)
+  prefixes n = elim (S.split n 8) [
+    | inl h ↦ subst (B.MayShow A.src) (sym (early n h)) A.before_map
+    | inr h ↦ elim (S.split n (M.stop ok)) [
+        | inl k ↦ subst (B.MayShow A.src) (sym (during n h k)) (A.after_map ok)
+        | inr k ↦ subst (B.MayShow A.src) (sym (late n k)) (A.after_exit ok)
+      ]
+  ]
+
+  at_least : (b : Bool) → 8 ≤ M.stop b
+  at_least true = omega
+  at_least false = omega
+
+  abbrev behavior : S.Run → Behavior
+  behavior r t = moment (r.ticks t)
+
+  abbrev state : ℕ → Status
+  state n = (M.at_tick M.code ok n).status
+
+  active : (n : ℕ) → n < M.stop ok → state n ≡ running
+  active n h = elim (S.split n 8) [
+    | inl k ↦ ap (λ s. s.1) ((M.witness ok n).before k)
+    | inr k ↦ ap (λ s. s.1) ((M.witness ok n).during k h)
+  ]
+
+  pub shape : (r : S.Run) → S.Fair state r → S.Alive r → A.Shape (behavior r) ok
+  shape r fair alive =
+      let opened = S.cut r 8 state fair alive (λ n h. active n (omega only (h, at_least ok))) in
+      let end = S.cut r (M.stop ok) state fair alive active in
+      record {
+        mapped = opened.time;
+        until = end.time;
+        ordered = S.ordered opened end (at_least ok);
+        before = λ t lt. early (r.ticks t) (opened.early t lt);
+        during = λ t le lt. during (r.ticks t) (opened.late t le) (end.early t lt);
+        after = λ t le. late (r.ticks t) (end.late t le);
+      }
+
+mod _ (h : L.Host) (l : ELF.Launch) (hang : HangingCalls) (a : P.Allocator) where
+  abbrev first : P.Task
+  first = P.begin h image M.code l
+
+  abbrev yes : Bool
+  yes = P.granted (a image l)
+
+  runs : ELF.valid image l ≡ true
+      → B.RunsAs P.platform A.src hang first (P.machine h hang first a)
+  runs valid = record {
+    is_defined = λ n. (M.witness yes n).safe;
+    keeps_to_subset = λ _ (n, same).
+        subst (λ t. M.supported t.words yes t.cpu ≡ true) (sym same) (M.witness yes n).subset;
+    has_rights = λ _ (n, same).
+        subst (P.rights yes) (sym same)
+          (loaded, ELF.environment image l valid, (M.witness yes n).access, P.fresh (a image l));
+    waits_for_return = λ n. (M.witness yes n).returned;
+    follows_table = λ _ (n, same).
+        subst (λ t. IsRunFrom h.inherited (P.snapshot t).trace) (sym same)
+          (tables yes h.inherited n);
+    is_explained = λ _ (n, same).
+        subst (λ t. B.MayShow A.src (P.snapshot t)) (sym same) (prefixes yes n);
+    is_allowed = λ r fair alive.
+        ∣ A.explain yes hang (behavior yes r) (shape yes r fair alive) ∣₁;
+  }
+
+  all_starts : (t : P.Task) → P.start h hang image l t
+      → B.RunsAs P.platform A.src hang t (P.machine h hang t a)
+  all_starts t (ws, started, same) =
+      let (valid, exact) = loaded.only l ws started in
+      subst (λ task. B.RunsAs P.platform A.src hang task (P.machine h hang task a))
+        (sym (same ∙ ap (λ code. P.begin h image code l) exact)) (runs valid)
+
+pub safe : IsSafe A.src
+safe = H.safe
+
+abbrev signature : Function → Type 0
+signature f = (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+
+pub compiled : IsCompiledFrom image
+compiled = record {
+  is_for_linux = (refl, refl);
+  has_signature = λ f same. subst signature (some-injective H.main f same) (refl, refl, refl);
+  is_executable = record {
+    loads = λ l valid. (M.code, loaded.loads l valid);
+    no_writable_code = (loaded.no_writable_code, loaded.stack_permissions, loaded.no_interpreter);
+    locals_size = 0;
+    locals_need_it = ([], tt, omega);
+    runs = λ h l hang t _ _ s a. all_starts h l hang a t s;
+  };
+}
+
+-- Exhibit two actual policies at the example launch. The upper-bound check
+-- keeps the sample page below the stack even for an unconventional launch.
+abbrev denied : P.Allocator
+denied _ _ = P.deny 12 (omega) (omega)
+
+abbrev policy : (file : List ℕ) (l : ELF.Launch) (ok : Bool)
+    → leb 0x201000 l.stack_lo ≡ ok → P.Reply file l
+policy file l false _ = denied file l
+policy _ l true bound = P.grant 0x200000 (record {
+  aligned = refl;
+  nonzero = omega;
+  low_half = omega;
+  away_code = inl (omega);
+  away_stack = inl ((leb-eq-true_iff 0x201000 l.stack_lo).0 bound);
+})
+
+abbrev allowed : P.Allocator
+allowed file l = policy file l (leb 0x201000 l.stack_lo) refl
+
+abbrev example : P.Task
+example = P.begin L.example_host image M.code ELF.example
+
+pub record Ready (answer : ℕ) : Type 0 where
+  pub verified_safe : IsSafe A.src
+  pub proves : IsCompiledFrom image
+  pub valid : ELF.valid image ELF.example ≡ true
+  pub host : L.available A.src L.example_host ELF.example
+  pub starts : (hang : HangingCalls) → P.start L.example_host hang image ELF.example example
+  pub allocator : P.Allocator
+  pub run : S.Run
+  pub alive : S.Alive run
+  pub fair : S.Fair (state (P.granted (allocator image ELF.example))) run
+  pub returns : (n : ℕ) × ((P.snapshot (P.tick example
+      (P.granted (allocator image ELF.example)) (run.ticks n))).status ≡ exited answer)
+
+pub success : Ready 7
+success = record {
+  verified_safe = safe;
+  proves = compiled;
+  valid = refl;
+  host = (refl, refl, refl);
+  starts = λ _. (M.code, refl, refl);
+  allocator = allowed;
+  run = S.straight;
+  alive = S.alive;
+  fair = S.fair _;
+  returns = (14, refl);
+}
+
+pub refusal : Ready 1
+refusal = record {
+  verified_safe = safe;
+  proves = compiled;
+  valid = refl;
+  host = (refl, refl, refl);
+  starts = λ _. (M.code, refl, refl);
+  allocator = denied;
+  run = S.straight;
+  alive = S.alive;
+  fair = S.fair _;
+  returns = (12, refl);
+}

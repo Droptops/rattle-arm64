@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- UMULH exposes overflow in X11. Division guards the divisor before UDIV,
+-- and the remainder is MSUB with the quotient in X11.
+from ArmALU.Arithmetic use exact, fits, overflow
+from ArmALU.Branch use Near
+from ArmALU.Execute use Correct, jump, limit, next, observe, tested, value
+use ArmTranslation.Layout as A
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use pos
+use RattleLanguage.Operators as O
+from RattleLanguage.Options use bind
+use RattleLanguage.Syntax as M
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use add-zero, div-le_self, mod-add-div', mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+high : (dst z : ℕ)
+    → cond (eqb (z / limit) 0) (next (z % limit)) (jump dst) ≡ observe dst (O.exact M.u64 (pos z))
+high dst z = test (eqb (z / limit) 0) refl
+  where
+    test : (b : Bool)
+        → eqb (z / limit) 0 ≡ b
+        → cond b (next (z % limit)) (jump dst) ≡ observe dst (O.exact M.u64 (pos z))
+    test true e =
+        let fit : z < limit = omega only ((eqb-eq-true_iff _ _).0 e) in
+        ap next (mod-eq_of_lt fit) ∙ sym (exact dst z fit)
+    test false e =
+        let too_large : limit ≤ z = grind_qf in
+        sym (ap (λ b. observe dst (cond b (some (value z)) none)) (overflow z too_large))
+
+mod _ (link : A.Link) (pc ret : ℕ) (exits : List ℕ) (x y : ℕ) (hx : x < limit)
+    (hy : y < limit) where
+  pub mul : Near (pc + 1) link.trap → Correct link (M.mul M.strict) pc ret exits x y
+  mul near =
+      tested 0xb5 11 (pc + 1) link.trap omega near y (x * y / limit) (next (x * y % limit))
+      ∙ high link.trap (x * y)
+
+  quotient : O.quotient M.strict M.u64 (pos x) (pos y) ≡ cond (eqb y 0) none (some (value (x / y)))
+  quotient =
+      let ok = fits (x / y) (omega only (hx, div-le_self x y)) in
+      λ i. cond (eqb (add-zero y i) 0) none (cond (ok i) (some (value (x / y))) none)
+
+  pub div : Near pc link.trap → Correct link (M.div M.strict) pc ret exits x y
+  div near =
+      tested 0xb4 10 pc link.trap omega near y 0 (next (x / y))
+      ∙ test (eqb y 0)
+      ∙ sym (ap (observe link.trap) quotient)
+    where
+      test : (b : Bool)
+          → cond b (jump link.trap) (next (x / y))
+            ≡ observe link.trap (cond b none (some (value (x / y))))
+      test true = refl
+      test false = refl
+
+  pub rem : Near pc link.trap → Correct link (M.rem M.strict) pc ret exits x y
+  rem near =
+      tested 0xb4 10 pc link.trap omega near y 0 (next ((x + limit - x / y * y) % limit))
+      ∙ test (eqb y 0)
+      ∙ sym (ap (λ q. observe link.trap (bind q λ _. some (value (x % y)))) quotient)
+    where
+      test : (b : Bool)
+          → cond b (jump link.trap) (next ((x + limit - x / y * y) % limit))
+            ≡ observe link.trap
+                (bind (cond b none (some (value (x / y)))) λ _. some (value (x % y)))
+      test true = refl
+      test false = ap next (omega only (hx, mod-add-div' x y))

@@ -1,0 +1,135 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from RattleArmProof.Fair use blank, source
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use
+    Explains, Ledger, MayAsk, Shows, Snapshot, at_most, is_running, refusals_in, running,
+    takes_at_most
+from RattleBehavior.Budget use Usage, mapped_bytes, new_threads, usage
+from RattleDenotation.Platform use calls_in
+from RattleMachine.Machine use State, halted
+use RattleThreadFair.Bridge as B
+from RattleThreadFair.Observation use Outcome, cloned, denied, mapping, refused, success
+use RattleThreadMir as M
+from std.Bool use false
+from std.List use []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, sym, ◌≡◌
+
+-- Mapping and spawning each occur while the MIR thread is running with
+-- an empty trace. The script proofs supply explicit evidence of both.
+abbrev Plain : State → Type 0
+Plain (RattleMachine.Machine.running _ world) = world.trace ≡ []
+Plain _ = ⊥
+
+abbrev snapshot : Ledger → Snapshot
+snapshot ledger = record { status = running; trace = []; ledger = ledger }
+
+observable : (s : State) (used : Usage) (ledger : Ledger)
+    → Plain s
+    → MayAsk defaults s used ledger.asked
+    → B.Visible s used (snapshot ledger)
+observable (halted _ _) _ _ never _ = absurd never
+observable (RattleMachine.Machine.running threads world) _ ledger same used =
+    (subst (λ events. Shows (RattleMachine.Machine.running threads world) running (calls_in events))
+        same is_running,
+      used,
+      λ has_size.
+        subst (λ events. refusals_in has_size (λ _. false) events ≤ ledger.refused_maps has_size)
+          (sym same) omega,
+      λ most.
+        subst
+          (λ events.
+            refusals_in (at_most most) (takes_at_most defaults most) events
+            ≤ ledger.refused_maps (at_most most) + ledger.refused_threads)
+          (sym same) omega)
+
+initial : (s : State) (used : Usage) → Plain s → B.Visible s used (blank running)
+initial (halted _ _) _ never = absurd never
+initial (RattleMachine.Machine.running threads world) used first =
+    observable (RattleMachine.Machine.running threads world) used (blank running).ledger first
+      λ _. omega
+
+mod _ (k : ℕ) (result : Outcome) (path : B.Ends (M.program_at k) 2 k result) where
+  abbrev run : RattleMachine.Fairness.Run (M.program_at k)
+  run = B.path_run (M.program_at k) 2 k result path
+
+  abbrev Ready : Type 0
+  Ready = Plain (run.state 0) × Plain (run.state 2) × (B.requests (run.state 2) mapped_bytes ≡ 4096)
+
+  abbrev Spawning : Type 0
+  Spawning =
+      Plain (run.state 4)
+      × (B.requests (run.state 4) mapped_bytes ≡ 65536)
+      × (B.requests (run.state 4) new_threads ≡ 1)
+
+  page : Ready → Explains (source (M.program_at k) 2 defaults) run 2 (mapping result running)
+  page ready =
+      observable (run.state 2) (usage defaults run 2) (mapping result running).ledger ready.1
+        (B.at_map (run.state 2) (usage defaults run 2) ready.2)
+
+mod _ (k : ℕ) where
+  abbrev pub Tested : Type 0
+  Tested = (result : Outcome) → B.Witness (M.program_at k) 2 k result
+
+  pub tests :
+      (a : B.Ends (M.program_at k) 2 k refused) (b : B.Ends (M.program_at k) 2 k denied)
+      (c : B.Ends (M.program_at k) 2 k success)
+      → Ready k refused a
+      → Ready k denied b
+      → Ready k success c
+      → Spawning k denied b
+      → Spawning k success c
+      → Tested
+  tests a b c ra rb rc sb sc refused =
+      let r = run k refused a in
+      record {
+        path = a;
+        map_time = 2;
+        clone_time = 2;
+        ordered = omega;
+        initial = initial (r.state 0) (usage defaults r 0) ra.0;
+        map_visible = page k refused a ra;
+        clone_visible = page k refused a ra;
+      }
+  tests a b c ra rb rc sb sc denied =
+      let r = run k denied b in
+      record {
+        path = b;
+        map_time = 2;
+        clone_time = 4;
+        ordered = omega;
+        initial = initial (r.state 0) (usage defaults r 0) rb.0;
+        map_visible = page k denied b rb;
+        clone_visible =
+            observable (r.state 4) (usage defaults r 4) (cloned denied running).ledger sb.0
+              (B.at_clone (r.state 4) (usage defaults r 4) sb.1 sb.2);
+      }
+  tests a b c ra rb rc sb sc success =
+      let r = run k success c in
+      record {
+        path = c;
+        map_time = 2;
+        clone_time = 4;
+        ordered = omega;
+        initial = initial (r.state 0) (usage defaults r 0) rc.0;
+        map_visible = page k success c rc;
+        clone_visible =
+            observable (r.state 4) (usage defaults r 4) (cloned success running).ledger sc.0
+              (B.at_clone (r.state 4) (usage defaults r 4) sc.1 sc.2);
+      }
+
+-- A bounded family can be assembled from independently checked literals.
+abbrev pub All : ℕ → Type 0
+All zero = Unit
+All (suc n) = Tested (suc n) × All n
+
+decide : (n k : ℕ) → k ≤ suc n → (k ≤ n) ⊎ (suc n ≡ k)
+decide n k h = omega only h
+
+pub pick : (n : ℕ) → All n → (k : ℕ) → 1 ≤ k → k ≤ n → Tested k
+pick zero _ k lo hi = absurd (omega only (lo, hi))
+pick (suc n) table k lo hi = elim (decide n k hi) [
+  | inl lower ↦ pick n table.1 k lo lower
+  | inr same ↦ subst Tested same table.0
+]

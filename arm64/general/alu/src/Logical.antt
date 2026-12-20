@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- AND, ORR, EOR and unsigned CMP/CSET. All operands occupy 64-bit registers.
+from ArmALU.Arithmetic use fits
+from ArmALU.Execute use Correct, limit, next, observe
+use ArmTranslation.Layout as A
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌+◌, ◌/◌, ◌<◌
+from RattleIntegers.Integer use pos
+use RattleLanguage.Operators as O
+use RattleLanguage.Syntax as M
+use RattleLanguage.Value as V
+from native.Bits use bit_and-div-two-pow, bit_or-div-two-pow, bit_xor-div-two-pow
+from native.Bool use eqb, leb, ltb
+from native.Nat use add-zero, div-eq_of_lt, mod-eq_of_lt
+from std.Bool use cond, not
+from std.List use List
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (link : A.Link) (pc ret : ℕ) (exits : List ℕ) (x y : ℕ) (hx : x < limit)
+    (hy : y < limit) where
+  logical : (f : ℕ → ℕ → ℕ)
+      → f 0 0 ≡ 0
+      → f x y / limit ≡ f (x / limit) (y / limit)
+      → next (f x y) ≡ observe link.trap (some (V.int M.u64 (O.bitwise f M.u64 (pos x) (pos y))))
+  logical f empty divided =
+      let high : f x y / limit ≡ 0 =
+        divided ∙ (λ i. f (div-eq_of_lt hx i) (div-eq_of_lt hy i)) ∙ empty in
+      let ok = fits (f x y) (omega only high) in
+      let bits : O.bitwise f M.u64 (pos x) (pos y) ≡ pos (f x y) =
+        ap (V.from_bits M.u64) (λ i. f (mod-eq_of_lt hx i) (mod-eq_of_lt hy i))
+        ∙ ap (λ b. cond b (pos (f x y)) (RattleIntegers.Integer.difference (f x y) limit)) ok in
+      sym (ap (λ n. observe link.trap (some (V.int M.u64 n))) bits)
+
+  pub and_op : Correct link M.bit_and pc ret exits x y
+  and_op = logical bit_and refl (bit_and-div-two-pow 64 x y)
+
+  pub or_op : Correct link M.bit_or pc ret exits x y
+  or_op = logical bit_or refl (bit_or-div-two-pow 64 x y)
+
+  pub xor_op : Correct link M.bit_xor pc ret exits x y
+  xor_op = logical bit_xor refl (bit_xor-div-two-pow 64 x y)
+
+  pub eq : Correct link M.eq pc ret exits x y
+  eq = sym (ap (λ b. next (cond b 1 0)) λ i. eqb (add-zero x i) (add-zero y i))
+
+  pub ne : Correct link M.ne pc ret exits x y
+  ne = sym (ap (λ b. next (cond (not b) 1 0)) λ i. eqb (add-zero x i) (add-zero y i))
+
+  pub lt : Correct link M.lt pc ret exits x y
+  lt = let same : not (leb y x) ≡ ltb (x + 0) (y + 0) = grind_qf in ap (λ b. next (cond b 1 0)) same
+
+  pub gt : Correct link M.gt pc ret exits x y
+  gt = sym (ap (λ b. next (cond b 1 0)) λ i. ltb (add-zero y i) (add-zero x i))
+
+  pub le : Correct link M.le pc ret exits x y
+  le = sym (ap (λ b. next (cond b 1 0)) λ i. leb (add-zero x i) (add-zero y i))
+
+  pub ge : Correct link M.ge pc ret exits x y
+  ge = sym (ap (λ b. next (cond b 1 0)) λ i. leb (add-zero y i) (add-zero x i))

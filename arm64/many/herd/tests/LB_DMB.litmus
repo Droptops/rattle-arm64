@@ -1,0 +1,11 @@
+AArch64 LB_DMB
+{
+ 0:X6=x; 0:X7=y; 1:X6=y; 1:X7=x;
+}
+ P0                  | P1                  ;
+ LDR W0,[X7]         | LDR W0,[X7]         ;
+ DMB ISH             | DMB ISH             ;
+ MOV W1,#1           | MOV W1,#1           ;
+ STR W1,[X6]         | STR W1,[X6]         ;
+
+exists (0:X0=1 /\ 1:X0=1)

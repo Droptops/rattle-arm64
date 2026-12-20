@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Local simulation of all interleavings, including unfair, killed or
+-- stalled prefixes. Weak fairness is used only on the live infinite path.
+from Prim.Native.Nat use suc, ℕ
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use RuntimeConfig
+from RattleBehavior.Locals use LocalsNeed
+from RattleDenotation.Program use Program
+use RattleInterleave.Local as L
+use RattleInterleave.Scheduler as S
+from RattleLanguage.Syntax use Function
+from RattleLinux.SystemCalls use linux_calls
+from RattleLinuxDescriptors.Table use IsRunFrom
+use RattleRefinement.Invariant as I
+use RattleRefinement.Rule as V
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The target-only data below can also be discharged by construction via
+-- 'machine' and 'canonical'. No MIR program or simulation premise here.
+pub record Paths {X : Type 0} (s : S.System X) (start : X) (sys : B.Execution X) : Type 0 where
+  pub starts : (r : sys.Run) → sys.state r 0 ≡ start
+  pub steps : (r : sys.Run) (t : ℕ) → s.Step (sys.state r t) (sys.state r (suc t))
+  pub cover : (x : X) → sys.Reachable x → (r : sys.Run) × (t : ℕ) × x ≡ sys.state r t
+
+mod _ {X : Type 0} {s : S.System X} {start : X} {sys : B.Execution X}
+    (paths : Paths s start sys) where
+  abbrev pub path : sys.Run → S.Run s start
+  path r = record { state = sys.state r; starts = paths.starts r; step = paths.steps r }
+
+  pub record Scheduling : Type 0 where
+    pub fair : (r : sys.Run) → sys.Fair r → sys.NeverKilled r → S.Fair (path r)
+    pub alive : (r : sys.Run) → sys.NeverKilled r → S.Alive (path r)
+
+pub record Restrictions (X : Type 0) : Type 1 where
+  pub Defined : Type 0
+  pub KeepsToSubset : R.Source → X → Type 0
+  pub HasRights : X → Type 0
+  pub WaitsForReturn : Type 0
+
+mod _ {X : Type 0} (s : S.System X) (start : X) (limits : Restrictions X) where
+  abbrev pub machine : B.Execution X
+  machine = record {
+    Defined = limits.Defined;
+    Reachable = λ x. (r : S.Run s start) × (t : ℕ) × x ≡ r.state t;
+    KeepsToSubset = limits.KeepsToSubset;
+    HasRights = limits.HasRights;
+    WaitsForReturn = limits.WaitsForReturn;
+    Run = S.Run s start;
+    state = λ r. r.state;
+    Fair = S.Fair;
+    NeverKilled = S.Alive;
+  }
+
+  abbrev pub canonical : Paths s start machine
+  canonical = record { starts = λ r. r.starts; steps = λ r. r.step; cover = λ _ proof. proof }
+
+  pub canonical_schedule : Scheduling canonical
+  canonical_schedule = record { fair = λ _ h _. h; alive = λ _ h. h }
+
+mod _ (platform : B.Platform) (src : R.Source) (hang : R.HangingCalls) (start : platform.Process)
+    (sys : B.Execution platform.Process) where
+  pub record Proof : Type 1 where
+    pub defined : sys.Defined
+    pub subset : (x : platform.Process) → sys.Reachable x → sys.KeepsToSubset src x
+    pub rights : (x : platform.Process) → sys.Reachable x → sys.HasRights x
+    pub waits : sys.WaitsForReturn
+    pub descriptors : (x : platform.Process)
+        → sys.Reachable x
+        → IsRunFrom (platform.inherited start) (platform.snapshot x).trace
+    pub system : S.System platform.Process
+    pub paths : Paths system start sys
+    pub schedule : Scheduling paths
+    pub policy : S.Policy system
+    pub law : S.Law policy
+    pub mapping : L.Map system
+    pub local : L.Match mapping policy src hang platform.snapshot start
+
+  pub simulate : Proof → V.Simulation platform src hang start sys
+  simulate proof = record {
+    defined = proof.defined;
+    subset = proof.subset;
+    rights = proof.rights;
+    waits = proof.waits;
+    descriptors = proof.descriptors;
+    cover = proof.paths.cover;
+    diagram = λ r. I.diagram (L.model proof.local (path proof.paths r));
+    progress = λ r fair alive. I.progress (L.model proof.local (path proof.paths r)) (
+        L.recurs proof.local (path proof.paths r) proof.law (proof.schedule.fair r fair alive)
+          (proof.schedule.alive r alive));
+  }
+
+mod _ (p : B.Platform) (cfg : RuntimeConfig) (prog : Program) (main : ℕ) (file : p.File) where
+  pub record Obligations : Type 1 where
+    pub linux : (prog.declarations.target ≡ p.target) × (prog.system_calls ≡ linux_calls)
+    pub entry : (f : Function) × (prog.functions main ≡ some f) × V.Signature f
+    pub load : (launch : p.Launch) → p.Valid file launch → p.Loadable file launch
+    pub permissions : p.HasNoWritableCode file
+    pub size : ℕ
+    pub locals : LocalsNeed prog.declarations size
+    pub implementation :
+        (host : p.Host) (launch : p.Launch) (hang : R.HangingCalls) (start : p.Process)
+        → R.IsSafe (p.launched launch size (V.source cfg prog main))
+        → p.IsHost (p.launched launch size (V.source cfg prog main)) host launch
+        → p.IsStart host hang file launch start
+        → (allocator : p.Allocator)
+        → Proof p
+            (p.launched launch size (V.source cfg prog main))
+            hang start
+            (p.machine host hang start allocator)
+
+  pub compiled : Obligations → B.IsCompiledFrom p cfg prog main file
+  compiled ob = V.compiled p cfg prog main file record {
+    linux = ob.linux;
+    entry = ob.entry;
+    load = ob.load;
+    permissions = ob.permissions;
+    size = ob.size;
+    locals = ob.locals;
+    simulate = λ host launch hang start safe valid initial allocator.
+        simulate p (p.launched launch ob.size (V.source cfg prog main)) hang start
+          (p.machine host hang start allocator)
+          (ob.implementation host launch hang start safe valid initial allocator);
+  }

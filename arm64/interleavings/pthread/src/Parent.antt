@@ -1,0 +1,177 @@
+-- SPDX-License-Identifier: Apache-2.0
+use GlibcJoin.Machine as M
+use GlibcJoin.Create as C
+use GlibcJoin.Loop as L
+from GlibcJoin.Join use pd, tid, self, stack, loader, lock, node, cache, used, dest, back
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+use PthreadRace.Environment as E
+use PthreadRace.Worker as W
+from std.Path use refl, sym, subst, ◌≡◌
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+
+abbrev pub switch_tid : M.CPU → ℕ → M.CPU
+switch_tid c t = record c { ram = M.set c.ram tid t }
+
+abbrev pub from_clone : E.Noise → M.CPU
+from_clone noise =
+    let mask = E.run E.external noise 180 (E.start (C.granted W.arg 12345)) in
+    E.run E.external (λ k. noise (200 + k)) 50 (M.resume mask mask.pc 0)
+
+abbrev before : L.Slot → E.Noise → M.CPU
+before slot noise =
+    let c = M.put (M.resume (from_clone noise) 0x86ff0 pd) 1 (L.pointer slot) in
+    E.run E.external (λ k. noise (300 + k)) 18 c
+
+abbrev pub begin : L.Slot → E.Noise → ℕ → M.CPU
+begin slot noise t =
+    let read = M.step (switch_tid (before slot noise) t) in
+    E.run E.external (λ k. noise (400 + k)) 52 read
+
+abbrev pub reply : M.CPU → E.Noise → L.Reply → M.CPU
+reply c noise e = E.run E.external noise 51 (E.start (M.resume c c.pc (L.code e)))
+
+pub starts : (s : L.Slot) (n : E.Noise)
+    → ((from_clone n).pc ≡ back) × ((from_clone n).reg 0 ≡ 0)
+      × ((before s n).pc ≡ 0x8706c) × ((before s n).reg 0 ≡ pd)
+starts s n = (refl, refl, refl, refl)
+
+-- The control point is immediately before the LDAR in __pthread_clockjoin_ex.
+-- TID is not part of the invariant. The value of the initial LDR need not
+-- agree with the value of a future acquire.
+abbrev regs : L.Slot → List (ℕ × ℕ)
+regs slot = [ (19, pd), (21, tid), (22, L.pointer slot), (23, 0), (24, 0), (25, 75),
+              (26, stack - 120), (27, 0x80001b), (28, 0x80001c), (29, stack - 80), (31, stack - 128) ]
+
+abbrev ram : List (ℕ × ℕ)
+ram = [ (0x1bdf8f, 1), (0x1afe88, 0x400000), (0x400000, 0xabad1dea),
+        (0x1b7528, 0), (0x1affa8, loader), (0x1b0098, 0x2800000),
+        (used, node), (used + 8, node), (node, used), (node + 8, used),
+        (cache, cache), (cache + 8, cache), (loader + 4480, 0), (lock, 0),
+        (pd + 1176, 0x810000), (pd + 1200, 0), (pd + 1042, 0),
+        (dest, 31337), (self + 264, 0), (self + 248, stack - 120),
+        (stack - 96, 0), (stack - 88, 0xabad1dea),
+        (stack - 80, 0x80001d), (stack - 72, back), (stack - 64, 0x800013),
+        (stack - 56, 0x800014), (stack - 48, 0x800015), (stack - 40, 0x800016),
+        (stack - 32, 0x800017), (stack - 24, 0x800018), (stack - 16, 0x800019),
+        (stack - 8, 0x80001a) ]
+
+abbrev pub Ready : L.Slot → M.CPU → Type 0
+Ready slot c = (c.pc ≡ 0x871b8) × (c.status ≡ M.live) × (c.tp ≡ self + 0x740)
+    × (L.auto (regs slot) c.reg ≡ regs slot) × (L.auto ram c.ram ≡ ram)
+
+abbrev mask : L.Slot → M.CPU → M.CPU
+mask slot c = record c {
+  pc = 0x871b8; status = M.live; tp = self + 0x740;
+  reg = L.patch (regs slot) c.reg; ram = L.patch ram c.ram;
+}
+
+same : (slot : L.Slot) (c : M.CPU) → Ready slot c → c ≡ mask slot c
+same slot c h = λ j. record c {
+  pc = h.0 j; status = h.1 j; tp = h.2 j;
+  reg = sym (L.fixed (regs slot) c.reg (L.spec (regs slot) c.reg h.3)) j;
+  ram = sym (L.fixed ram c.ram (L.spec ram c.ram h.4)) j;
+}
+
+abbrev pub Guarded : M.CPU → Type 0
+Guarded c = E.only E.parent c.journal ≡ true
+
+pub initial : (s : L.Slot) (n : E.Noise)
+    → Ready s (begin s n 12345) × Guarded (begin s n 12345)
+initial s n = ((refl, refl, refl, refl, refl), refl)
+
+pub already : (s : L.Slot) (n : E.Noise)
+    → Ready s (begin s n 0) × Guarded (begin s n 0)
+already s n = ((refl, refl, refl, refl, refl), refl)
+
+abbrev pub wait : M.CPU → E.Noise → M.CPU
+wait c noise =
+    let read = M.step (E.start (switch_tid c 12345)) in
+    E.run E.external noise 160 read
+
+-- Require the actual syscall registers and all live cells except the
+-- concurrently changing TID. No constraints on its value at the trap.
+abbrev waiting_regs : L.Slot → List (ℕ × ℕ)
+waiting_regs slot = [ (0, tid), (1, 265), (2, 12345), (3, 0), (4, 0), (5, 0xffffffff),
+         (6, 0), (8, 98), (22, L.pointer slot), (23, 0), (24, 0), (25, 75),
+         (26, stack - 120), (27, 0x80001b), (28, 0x80001c), (31, stack - 192) ]
+
+abbrev waiting_ram : List (ℕ × ℕ)
+waiting_ram = [ (0x1bdf8f, 1), (0x1afe88, 0x400000), (0x400000, 0xabad1dea),
+        (0x1b7528, 0), (0x1affa8, loader), (0x1b0098, 0x2800000),
+        (used, node), (used + 8, node), (node, used), (node + 8, used),
+        (cache, cache), (cache + 8, cache), (loader + 4480, 0), (lock, 0),
+        (pd + 1176, 0x810000), (pd + 1200, 0), (pd + 1042, 0),
+        (dest, 31337), (self + 264, 2), (self + 248, stack - 120),
+        (stack - 192, stack - 80), (stack - 184, 0x871a8),
+        (stack - 176, pd), (stack - 160, tid),
+        (stack - 96, 0), (stack - 88, 0xabad1dea),
+        (stack - 80, 0x80001d), (stack - 72, back), (stack - 64, 0x800013),
+        (stack - 56, 0x800014), (stack - 48, 0x800015), (stack - 40, 0x800016),
+        (stack - 32, 0x800017), (stack - 24, 0x800018), (stack - 16, 0x800019),
+        (stack - 8, 0x80001a) ]
+
+abbrev pub Pending : L.Slot → M.CPU → Type 0
+Pending slot c = (c.pc ≡ 0x81d00) × (c.status ≡ M.syscall) × (c.tp ≡ self + 0x740)
+    × (L.auto (waiting_regs slot) c.reg ≡ waiting_regs slot) × (L.auto waiting_ram c.ram ≡ waiting_ram)
+
+abbrev pub waiting_mask : L.Slot → M.CPU → M.CPU
+waiting_mask slot c = record c {
+  pc = 0x81d00; status = M.syscall; tp = self + 0x740;
+  reg = L.patch (waiting_regs slot) c.reg; ram = L.patch waiting_ram c.ram;
+}
+
+pub same_wait : (slot : L.Slot) (c : M.CPU) → Pending slot c → c ≡ waiting_mask slot c
+same_wait slot c h = λ j. record c {
+  pc = h.0 j; status = h.1 j; tp = h.2 j;
+  reg = sym (L.fixed (waiting_regs slot) c.reg (L.spec (waiting_regs slot) c.reg h.3)) j;
+  ram = sym (L.fixed waiting_ram c.ram (L.spec waiting_ram c.ram h.4)) j;
+}
+
+abbrev pub Asks : L.Slot → M.CPU → M.CPU → Type 0
+Asks slot c next = Pending slot next × Guarded next
+    × (next.atomic ≡ L.on ∷ M.acquire tid 12345 ∷ c.atomic)
+
+asks : (s : L.Slot) (c : M.CPU) (n : E.Noise)
+    → Asks s (mask s c) (wait (mask s c) n)
+asks s c n = ((refl, refl, refl, refl, refl), refl, refl)
+
+pub positive : (s : L.Slot) (c : M.CPU) (n : E.Noise) → Ready s c → Asks s c (wait c n)
+positive s c n h = subst (λ q. Asks s q (wait q n)) (sym (same s c h)) (asks s c n)
+
+abbrev pub Back : L.Slot → M.CPU → M.CPU → Type 0
+Back slot c next = Ready slot next × Guarded next × (next.atomic ≡ L.off ∷ c.atomic)
+
+again : (s : L.Slot) (c : M.CPU) (n : E.Noise) (e : L.Reply)
+    → Back s (waiting_mask s c) (reply (waiting_mask s c) n e)
+again s c n L.wake = ((refl, refl, refl, refl, refl), refl, refl)
+again s c n L.interrupt = ((refl, refl, refl, refl, refl), refl, refl)
+again s c n L.mismatch = ((refl, refl, refl, refl, refl), refl, refl)
+
+pub returned : (s : L.Slot) (c : M.CPU) (n : E.Noise) (e : L.Reply)
+    → Pending s c → Back s c (reply c n e)
+returned s c n e h =
+    subst (λ q. Back s q (reply q n e)) (sym (same_wait s c h)) (again s c n e)
+
+-- At the first clear, freeze the worker's actual slots into the parent
+-- image and perform the Linux clear of tid. The remaining path sees the
+-- worker's actual result and must never perform another wait.
+abbrev pub collect : M.CPU → W.Noise → ℕ → ℕ → M.CPU
+collect c noise value answer =
+    let terminal = W.exit noise value answer in
+    let shared = E.mix E.child c terminal.ram in
+    M.run 240 (M.store shared tid 0)
+
+abbrev pub Finished : L.Slot → ℕ → ℕ → M.CPU → M.CPU → Type 0
+Finished s value answer c next = L.Returned (L.expected s answer) c.atomic next
+    × (next.ram (dest - 8) ≡ value)
+
+zero_case : (s : L.Slot) (c : M.CPU) (n : W.Noise) (v a : ℕ)
+    → Finished s v a (mask s c) (collect (mask s c) n v a)
+zero_case L.save c n v a = ((refl, refl, refl, refl, refl), refl)
+zero_case L.skip c n v a = ((refl, refl, refl, refl, refl), refl)
+
+pub cleared : (s : L.Slot) (c : M.CPU) (n : W.Noise) (v a : ℕ) → Ready s c
+    → Finished s v a c (collect c n v a)
+cleared s c n v a h =
+    subst (λ q. Finished s v a q (collect q n v a)) (sym (same s c h)) (zero_case s c n v a)

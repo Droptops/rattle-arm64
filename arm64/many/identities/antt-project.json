@@ -1,0 +1,14 @@
+{
+  "name": "ManyIdentities",
+  "mounts": {
+    "ManyArm": "../isa",
+    "RattleManyFair": "../fair",
+    "native": "../../../antt/lib/native",
+    "std": "../../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

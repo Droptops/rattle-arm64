@@ -1,0 +1,16 @@
+{
+  "name": "ArmTranslation",
+  "mounts": {
+    "RattleArm": "../../frontend",
+    "RattleReference": "../../../rattle/reference",
+    "RattleLanguage": "../../../rattle/logic/semantics/language",
+    "native": "../../../antt/lib/native",
+    "std": "../../../antt/lib",
+    "RattleArmLinux": "../../linux/frontend"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

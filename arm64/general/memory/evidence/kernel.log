@@ -1,0 +1,68 @@
+4235bf37df088b1ece1ebd80381b427632d453849628995a31a6999af4cba468 Example.antt
+0ede8e0d34024cedd4248f74e851080c3a16065d4bf089e027797a824178e516 Laws.antt
+b96c6f5379883203453c4d68610541043d148faf974bdddaa22f5476a2f48add Lib.antt
+fe53dd1f46ffeaa9372a690e8851bbd98481c34bd35ab91ca0c23a277c0bc69d Order.antt
+f6e266f03c058e348a4d742caeed718cc864c316951907de45975c433eeb3396 Relations.antt
+917fcd95c4bf10d27edd5388e25c1ba028413be96fa7d3efb5fa758cf0572198 Witness.antt
+kernel: new
+kernel: proved
+checked: 3067 items
+native extensions enabled: nat; items that took an answer from native code: 782
+"GeneralMemory.Relations.covers" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Strong" p → "GeneralMemory.Relations.Covered" p
+-- it rests on 20 other items; items that took an answer from native code: 10; axioms: none
+"GeneralMemory.Relations.barriers" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Separated" p → "GeneralMemory.Relations.Covered" p
+-- it rests on 25 other items; items that took an answer from native code: 12; axioms: none
+"GeneralMemory.Order.increase" : (p : "GeneralMemory.Relations.Program") → (g : "GeneralMemory.Relations.Arm" p) → (i : "Prim.Native.Nat.ℕ") → (j : "Prim.Native.Nat.ℕ") → "Prim.Native.Nat.◌<◌" i p.size → "std.Path.◌≡◌" {0} "std.Bool.Bool" (g.ob ("GeneralMemory.Order.rep" p i) ("GeneralMemory.Order.rep" p j)) "std.Bool.true" → "Prim.Native.Nat.◌<◌" ("GeneralMemory.Order.height" p g i) ("GeneralMemory.Order.height" p g j)
+-- it rests on 185 other items; items that took an answer from native code: 32; axioms: none
+"GeneralMemory.Order.total" : (h : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → "GeneralMemory.Order.Total" h
+-- it rests on 151 other items; items that took an answer from native code: 4; axioms: none
+"GeneralMemory.Laws.no_gap" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Arm" p → (i : "Prim.Native.Nat.ℕ") → (k : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Rmw" p i → "GeneralMemory.Relations.Fr" p i k → "GeneralMemory.Relations.Co" p k i → "Prim.⊥"
+-- it rests on 175 other items; items that took an answer from native code: 21; axioms: none
+"GeneralMemory.Laws.immediate" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Arm" p → (i : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Rmw" p i → "GeneralMemory.Relations.Co" p (p.src i) i × ((k : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Co" p (p.src i) k → "GeneralMemory.Relations.Co" p k i → "Prim.⊥")
+-- it rests on 187 other items; items that took an answer from native code: 29; axioms: none
+"GeneralMemory.Laws.visible" : (p : "GeneralMemory.Relations.Program") → (g : "GeneralMemory.Relations.Arm" p) → (w : "Prim.Native.Nat.ℕ") → (r : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Write" p w → "GeneralMemory.Relations.Read" p r → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (p.loc w) (p.loc r) → "GeneralMemory.Relations.Ext" p r w → "std.Path.◌≡◌" {0} "std.Bool.Bool" (g.ob ("GeneralMemory.Relations.W" w) ("GeneralMemory.Relations.R" r)) "std.Bool.true" → "Prim.Native.Nat.◌≤◌" (p.rank w) (p.rank (p.src r))
+-- it rests on 66 other items; items that took an answer from native code: 17; axioms: none
+"GeneralMemory.Laws.handoff" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Arm" p → (w : "Prim.Native.Nat.ℕ") → (a : "Prim.Native.Nat.ℕ") → (r : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Write" p w → "GeneralMemory.Relations.Read" p a → "GeneralMemory.Relations.Read" p r → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (p.loc w) (p.loc r) → "GeneralMemory.Relations.Po" p w (p.src a) → "GeneralMemory.Relations.Po" p a r → "GeneralMemory.Relations.Ext" p (p.src a) a → "GeneralMemory.Relations.Guard" p ("GeneralMemory.Relations.W" w) ("GeneralMemory.Relations.W" (p.src a)) → "GeneralMemory.Relations.Guard" p ("GeneralMemory.Relations.R" a) ("GeneralMemory.Relations.R" r) → "Prim.Native.Nat.◌≤◌" (p.rank w) (p.rank (p.src r))
+-- it rests on 69 other items; items that took an answer from native code: 19; axioms: none
+"GeneralMemory.Laws.message" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Arm" p → (w : "Prim.Native.Nat.ℕ") → (a : "Prim.Native.Nat.ℕ") → (r : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Write" p w → "GeneralMemory.Relations.Read" p a → "GeneralMemory.Relations.Read" p r → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (p.loc w) (p.loc r) → "GeneralMemory.Relations.Po" p w (p.src a) → "GeneralMemory.Relations.Po" p a r → "GeneralMemory.Relations.Ext" p (p.src a) a → "std.Path.◌≡◌" {0} "std.Bool.Bool" (p.release (p.src a)) "std.Bool.true" → "std.Path.◌≡◌" {0} "std.Bool.Bool" (p.acquire a) "std.Bool.true" → "Prim.Native.Nat.◌≤◌" (p.rank w) (p.rank (p.src r))
+-- it rests on 72 other items; items that took an answer from native code: 21; axioms: none
+"GeneralMemory.Laws.follows" : (p : "GeneralMemory.Relations.Program") → (g : "GeneralMemory.Relations.Arm" p) → (x : "GeneralMemory.Relations.Event") → (y : "GeneralMemory.Relations.Event") → "GeneralMemory.Laws.Relay" p x y → "std.Path.◌≡◌" {0} "std.Bool.Bool" (g.ob x y) "std.Bool.true"
+-- it rests on 27 other items; items that took an answer from native code: 16; axioms: none
+"GeneralMemory.Laws.relay" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Arm" p → (w : "Prim.Native.Nat.ℕ") → (r : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Write" p w → "GeneralMemory.Relations.Read" p r → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (p.loc w) (p.loc r) → "GeneralMemory.Relations.Ext" p r w → "GeneralMemory.Laws.Relay" p ("GeneralMemory.Relations.W" w) ("GeneralMemory.Relations.R" r) → "Prim.Native.Nat.◌≤◌" (p.rank w) (p.rank (p.src r))
+-- it rests on 74 other items; items that took an answer from native code: 20; axioms: none
+"GeneralMemory.Laws.delivered" : (p : "GeneralMemory.Relations.Program") → "GeneralMemory.Relations.Arm" p → (w : "Prim.Native.Nat.ℕ") → (r : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Write" p w → "GeneralMemory.Relations.Read" p r → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (p.loc w) (p.loc r) → "GeneralMemory.Relations.Ext" p r w → "GeneralMemory.Laws.Relay" p ("GeneralMemory.Relations.W" w) ("GeneralMemory.Relations.R" r) → ((k : "Prim.Native.Nat.ℕ") → "GeneralMemory.Relations.Co" p w k → "Prim.⊥") → "std.Path.◌≡◌" {0} "Prim.Native.Nat.ℕ" (p.observed r) (p.stored w)
+-- it rests on 181 other items; items that took an answer from native code: 22; axioms: none
+"GeneralMemory.linearize" : (p : "GeneralMemory.Relations.Program") → (g : "GeneralMemory.Relations.Arm" p) → "GeneralMemory.Relations.Covered" p → "GeneralMemory.Serial" p ("GeneralMemory.Order.height" p g)
+-- it rests on 262 other items; items that took an answer from native code: 78; axioms: none
+"GeneralMemory.strong" : (p : "GeneralMemory.Relations.Program") → (g : "GeneralMemory.Relations.Arm" p) → "GeneralMemory.Relations.Strong" p → "GeneralMemory.Serial" p ("GeneralMemory.Order.height" p g)
+-- it rests on 269 other items; items that took an answer from native code: 79; axioms: none
+"GeneralMemory.fenced" : (p : "GeneralMemory.Relations.Program") → (g : "GeneralMemory.Relations.Arm" p) → "GeneralMemory.Relations.Separated" p → "GeneralMemory.Serial" p ("GeneralMemory.Order.height" p g)
+-- it rests on 272 other items; items that took an answer from native code: 80; axioms: none
+"GeneralMemory.Witness.allowed" : (k : "Prim.Native.Nat.ℕ") → (steps : "Prim.Native.Nat.ℕ") → (thread : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → (values : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → "Prim.Native.Nat.◌<◌" (\nat 0) k → "GeneralMemory.Relations.Arm" ("GeneralMemory.Witness.cyclic" k steps thread values)
+-- it rests on 1308 other items; items that took an answer from native code: 105; axioms: none
+"GeneralMemory.cyclic" : (k : "Prim.Native.Nat.ℕ") → (steps : "Prim.Native.Nat.ℕ") → (thread : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → (values : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → (pos : "Prim.Native.Nat.◌<◌" (\nat 0) k) → "GeneralMemory.Serial" ("GeneralMemory.Witness.cyclic" k steps thread values) ("GeneralMemory.Order.height" ("GeneralMemory.Witness.cyclic" k steps thread values) ("GeneralMemory.Witness.allowed" k steps thread values pos))
+-- it rests on 1415 other items; items that took an answer from native code: 173; axioms: none
+"GeneralMemory.Example.allowed" : "GeneralMemory.Relations.Arm" "GeneralMemory.Example.sb"
+-- it rests on 212 other items; items that took an answer from native code: 44; axioms: none
+"GeneralMemory.Example.uncovered" : "GeneralMemory.Relations.Covered" "GeneralMemory.Example.sb" → "Prim.⊥"
+-- it rests on 69 other items; items that took an answer from native code: 19; axioms: none
+"GeneralMemory.non_serial" : (h : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → "GeneralMemory.Serial" "GeneralMemory.Example.sb" h → "Prim.⊥"
+-- it rests on 160 other items; items that took an answer from native code: 20; axioms: none
+PASS both kernels and 20 roots without axioms
+PASS rejected reverse po TacticRefused: in `allowed`: under `only` the hypotheses are just those that the goal binds: `omega`: the goal does not follow from what it read. All
+PASS rejected reverse co TacticRefused: in `allowed`: under `only` the hypotheses are just those that the goal binds: `omega`: the goal does not follow from what it read. All
+PASS rejected break fr TypeMismatch: in `fr_info`: expected type `loc (loc i) ≡ ?2 i j f`, but this has type `sb.loc i ≡ sb.loc j`
+PASS rejected weaken atomic TypeMismatch: expected type `Int p i (g.atomic i k rmw after prior).0`, but this has type `Int p i i` (in `no_gap`)
+PASS rejected drop self check TypeMismatch: in `internal_rf`: expected type `i < p.src i`, but this has type `i ≤ p.src i`
+PASS rejected reverse aob TypeMismatch: expected type `g.ob (R i) (W i) ≡ true`, but this has type `g.ob (W i) (R i) ≡ true` (in `preceding`)
+PASS rejected reverse rfe TacticRefused: in `allowed`: under `only` the hypotheses are just those that the goal binds: `omega`: the goal does not follow from what it read. All
+PASS rejected reverse fre TacticRefused: in `allowed`: under `only` the hypotheses are just those that the goal binds: `omega`: the goal does not follow from what it read. All
+PASS rejected reverse bob TypeMismatch: expected type `g.ob (W w) (W (p.src a)) ≡ true`, but this has type `g.ob (W (p.src a)) (W w) ≡ true` (in `handoff`)
+PASS rejected RCpc in place of RCsc TypeMismatch: expected type `p.rcpc j ≡ true`, but this has type `p.acquire j ≡ true` (in `covers`)
+PASS rejected reverse height TypeMismatch: in `increase`: as printed, the two types first differ where one has `height p g i` (expected), at the start, and the other has `count p.
+PASS rejected lose tie break TacticRefused: in `total`: `omega`: the goal does not follow from what it read. All of that holds, and the goal fails, at `j` = 1, `i` = 0. It read 6
+PASS rejected split RMW TypeMismatch: in `rep_write`: expected type `rep p i ≡ W i`, but this has type `cond (p.writes i) (W i) (R i) ≡ cond true (W i) (R i)`
+PASS rejected wrong value TypeMismatch: in `linearize`: expected type `(i : ℕ) → Read p i → p.observed i ≡ p.stored i`, but this has type `(i : ℕ) → Read p i → p.observed i ≡ p
+PASS rejected future source TypeMismatch: in `linearize`: computed as far as they go, the two types first differ where one has `i` (expected) and the other has `(p.src i)` (found
+PASS rejected reverse latest TypeMismatch: in `linearize`: as printed, the two types differ only where one has `Before (height p g) k i → k ≡ p.src i ⊎ Before (height p g) (p.src
+PASS 16 negative controls

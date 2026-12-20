@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Consequences of the ArmARM-N.a axioms for a single aligned u32.
+-- This is the one-location projection described in README.md.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌%◌
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Rank 0 denotes the initial write. Rank suc i denotes worker i's
+-- write in co-order. Worker names can be permuted independently.
+-- Functions off their specified finite domains play no role.
+pub record Trace : Type 0 where
+  pub writers : ℕ
+  pub loads : ℕ
+  pub owner : ℕ → ℕ
+  pub source : ℕ → ℕ
+  pub selected : ℕ → ℕ
+  pub value : ℕ → ℕ
+
+abbrev pub old : Trace → ℕ → ℕ
+old g i = g.value (g.source i)
+
+abbrev pub seen : Trace → ℕ → ℕ
+seen g i = g.value (g.selected i)
+
+abbrev pub width : ℕ
+width = 4294967296
+
+pub data Event : Type 0 where
+  write amo parent : ℕ → Event
+
+-- Only the edges needed by the proof are generated here. Omitting
+-- other ob edges weakens the premises of the safety theorem.
+pub data Ob (g : Trace) : Event → Event → Type 0 where
+  -- aob, hence lob, local-hw-reqs and hw-reqs
+  rmw : (i : ℕ) → i < g.writers → Ob g (amo i) (write (suc i))
+  -- Exp-obs on rf & ext (worker) and ca & ext (co)
+  read_from : (i : ℕ) → i < g.writers → 0 < g.source i
+      → g.source i ≤ g.writers → (g.source i ≡ suc i → ⊥)
+      → Ob g (write (g.source i)) (amo i)
+  coherence : (i j : ℕ) → 0 < i → i < j → j ≤ g.writers
+      → Ob g (write i) (write j)
+  -- Exp-obs on rf & ext (parent)
+  read_parent : (i : ℕ) → i < g.loads → 0 < g.selected i
+      → g.selected i ≤ g.writers → Ob g (write (g.selected i)) (parent i)
+  -- Exp-haz-ob. The two parent loads are po & same-loc. The
+  -- second has an fr & ext edge to a later write in co.
+  hazard : (i j k : ℕ) → i < j → j < g.loads
+      → g.selected j < k → k ≤ g.writers → Ob g (parent i) (write k)
+  compose : {a b c : Event} → Ob g a b → Ob g b c → Ob g a c
+
+-- The actual CAT atomic exception is existential. Its witness need
+-- not be the particular middle write that exposed the fr ; co edge.
+abbrev pub Internal : Trace → ℕ → Type 0
+Internal g i = (k : ℕ) × (g.source i < k) × (k < suc i)
+    × (g.owner k ≡ g.owner (suc i))
+
+pub record Conditions (n : ℕ) (g : Trace) : Type 0 where
+  pub count : g.writers ≤ n
+  pub small : n < width
+  pub unique : (a b : ℕ) → 0 < a → a ≤ g.writers → 0 < b → b ≤ g.writers
+      → g.owner a ≡ g.owner b → a ≡ b
+  pub source_in : (i : ℕ) → i < g.writers → g.source i ≤ g.writers
+  pub selected_in : (i : ℕ) → i < g.loads → g.selected i ≤ g.writers
+  pub initial : g.value 0 ≡ 0
+  pub update : (i : ℕ) → i < g.writers → g.value (suc i) ≡ (old g i + 1) % width
+  pub external : (e : Event) → Ob g e e → ⊥
+  pub coRW : (i : ℕ) → i < g.writers → g.source i ≡ suc i → ⊥
+  pub atomic : (i j : ℕ) → i < g.writers → g.source i < j → j < suc i → Internal g i
+
+upper : (x y : ℕ) → (y < x → ⊥) → x ≤ y
+upper x y bad = go (ltb y x) refl
+  where
+    go : (b : Bool) → ltb y x ≡ b → x ≤ y
+    go false e = (ltb-eq-false_iff y x).0 e
+    go true e = absurd (bad ((ltb-eq-true_iff y x).0 e))
+
+mod _ (n : ℕ) (g : Trace) (c : Conditions n g) where
+  pub no_intervening : (i j : ℕ) → i < g.writers → g.source i < j → j < suc i → ⊥
+  no_intervening i j valid left right =
+      let (k, via, prior, same) = c.atomic i j valid left right in
+      let eq = c.unique k (suc i) (omega only via) (omega only (prior, valid))
+            omega valid same in
+      omega only (prior, eq)
+
+  -- A later rf source would close an aob ; coe ; rfe cycle.
+  pub not_later : (i : ℕ) → i < g.writers → g.source i ≤ suc i
+  not_later i valid = upper (g.source i) (suc i) (λ later.
+      c.external (amo i) (compose (rmw i valid)
+        (compose (coherence (suc i) (g.source i) omega later (c.source_in i valid))
+          (read_from i valid (omega only later) (c.source_in i valid) (c.coRW i valid)))))
+
+  pub predecessor : (i : ℕ) → i < g.writers → g.source i ≡ i
+  predecessor i valid =
+      let ge = upper i (g.source i) (λ lt. no_intervening i i valid lt omega) in
+      let le = upper (g.source i) i (λ lt.
+            c.coRW i valid (omega only (lt, not_later i valid))) in
+      omega only (le, ge)
+
+  pub contents : (i : ℕ) → i ≤ g.writers → g.value i ≡ i
+  contents zero _ = c.initial
+  contents (suc i) valid =
+      c.update i valid
+      ∙ ap (λ k. (g.value k + 1) % width) (predecessor i valid)
+      ∙ ap (λ v. (v + 1) % width) (contents i (omega only valid))
+      ∙ mod-eq_of_lt (omega only (valid, c.count, c.small))
+      ∙ omega
+
+  pub previous : (i : ℕ) → i < g.writers → old g i ≡ i
+  previous i valid = ap g.value (predecessor i valid) ∙ contents i (omega only valid)
+
+  pub read_value : (i : ℕ) → i < g.loads → seen g i ≡ g.selected i
+  read_value i valid = contents (g.selected i) (c.selected_in i valid)
+
+  -- An older source at the later load would close a two-edge
+  -- Exp-obs ; Exp-haz-ob cycle, even when that source is initial.
+  pub forward : (i j : ℕ) → i < j → j < g.loads → g.selected i ≤ g.selected j
+  forward i j lt valid =
+      let ok : i < g.loads = omega only (lt, valid) in
+      upper (g.selected i) (g.selected j) (λ back.
+        c.external (parent i) (compose
+          (hazard i j (g.selected i) lt valid back (c.selected_in i ok))
+          (read_parent i ok (omega only back) (c.selected_in i ok))))
+
+  pub monotone : (i j : ℕ) → i < j → j < g.loads → seen g i ≤ seen g j
+  monotone i j lt valid = omega only
+      (read_value i (omega only (lt, valid)), read_value j valid, forward i j lt valid)
+
+  pub bounded : (i : ℕ) → i < g.loads → seen g i ≤ g.writers
+  bounded i valid = omega only (read_value i valid, c.selected_in i valid)
+
+  pub no_wrap : (i : ℕ) → i < g.writers → old g i + 1 < width
+  no_wrap i valid = omega only (previous i valid, valid, c.count, c.small)
+
+  pub distinct : (i j : ℕ) → i < g.writers → j < g.writers → old g i ≡ old g j → i ≡ j
+  distinct i j a b eq = omega only (previous i a, previous j b, eq)
+
+  pub origin : (j : ℕ) → j < g.loads → ((g.selected j ≡ 0) × (seen g j ≡ 0))
+      ⊎ ((i : ℕ) × (i < g.writers) × (g.selected j ≡ suc i) × (seen g j ≡ suc (old g i)))
+  origin j valid = go (g.selected j) refl
+    where
+      go : (k : ℕ) → g.selected j ≡ k → ((g.selected j ≡ 0) × (seen g j ≡ 0))
+          ⊎ ((i : ℕ) × (i < g.writers) × (g.selected j ≡ suc i) × (seen g j ≡ suc (old g i)))
+      go zero eq = inl (eq, read_value j valid ∙ eq)
+      go (suc i) eq =
+          let ok : i < g.writers = omega only (eq, c.selected_in j valid) in
+          inr (i, ok, eq, read_value j valid ∙ eq ∙ ap suc (sym (previous i ok)))

@@ -1,0 +1,18 @@
+fn worker(flag: u64) -> u64 {
+    rt_atomic_store(flag, 4, 1);
+    rt_wake(flag, 1);
+    42
+}
+
+fn main() -> u8 {
+    let p = rt_alloc(4, 4);
+    if p == 0 { return 1; }
+    let t = rt_spawn(0, p);
+    if t == 0 { rt_free(p); return 2; }
+    while rt_atomic_load(p, 4) == 0 {
+        rt_wait(p, 0);
+    }
+    let answer = rt_join(t);
+    rt_free(p);
+    answer as u8
+}

@@ -1,0 +1,47 @@
+Original log SHA256 c15c3d3e0dca115cccc5f00916eb0560feda147536b0864fbd12065b12b2d190  native-cert.log
+kernel: new
+kernel: proved
+checked: 40139 items
+PASS separation euclid | exit 21 | sha256 f5b5904ff7f7298d4cc83370d74590d9d087c23bbcaf64053dc701afd605f0c4
+PASS ARM64 IsCompiledFrom | upstream IsVerified, IsSafe and fair-run Explanation
+PASS native execution returned 21
+kernel: new
+kernel: proved
+checked: 40139 items
+PASS separation euclid | exit 21 | sha256 f5b5904ff7f7298d4cc83370d74590d9d087c23bbcaf64053dc701afd605f0c4
+PASS ARM64 IsCompiledFrom | upstream IsVerified, IsSafe and fair-run Explanation
+
+Original log SHA256 b07d31914e61e24ce8b5eb1a6357d0f0f879d385a0a5f944c64e1cf0d0e76922  native-v8.log
+2026-12-20T08:29:42-07:00
+Linux 7.0.0-1027-nvidia aarch64
+f51abc0ccebaaad1ab8c1b3ef3f3bd6d88ccad003baee417794b24280a62c5a7  antt
+47dbbd7a912ef71f1b4f023f9b61a1be609c8b1dcb4e00bab51ab78bae9efac1  antt-core
+6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e  libc.so.6
+Running flow
+kernel: new
+kernel: proved
+checked: 45062 items
+PASS 28 axiom-free kernel reports and 12 rejected changes
+Running arm
+kernel: new
+kernel: proved
+checked: 7501 items
+PASS 1067 axiom-free roots in both kernels 1014 accepted projections {'serial': 979, 'weak': 35}
+PASS 11 negative controls
+Running mir
+kernel: new
+kernel: proved
+checked: 10573 items
+kernel: new
+kernel: proved
+checked: 43863 items
+PASS 26 axiom-free kernel reports and 22 rejected changes
+Running pthread
+kernel: new
+kernel: proved
+checked: 5914 items
+PASS 37 glibc AArch64 path results checked by both kernels, no theorem axioms
+PASS native fast, delayed EAGAIN, blocked, free race, retries, error and fallback probes
+PASS v8 graph-backed counter, projected graphs, interleavings and pthread probes
+2026-12-20T08:30:21-07:00
+Rejected controls counted in the original log: 52

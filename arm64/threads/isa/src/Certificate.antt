@@ -1,0 +1,156 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The full shared compiler contract, specialized to the two-thread ABI.
+-- Machine semantics is independent of the graph and of the source program.
+from Prim.Native.Nat use ℕ, suc, zero
+use A64Threads.Machine as M
+use A64Threads.Graph as G
+use A64Threads.Schedule as S
+use A64Threads.Platform as P
+use RattleArmProof.Backend as B
+use RattleArmProof.Fair as F
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+use RattleThreadFair.Observation as O
+use RattleThreadFair.Bridge as W
+use RattleThreadFair.Cuts as C
+use RattleThreadMir as Mir
+use RattleBehavior.Behavior as R
+from RattleLanguage.Syntax use Function, Ty, u8
+from RattleLinuxDescriptors.Table use Descriptors, IsRunFrom, stops
+from std.Bool use true
+from std.List use List, []
+from std.Option use some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub source : ℕ → R.Source
+source k = F.source (Mir.program_at k) 2 L.defaults
+
+abbrev pub IsCompiledFrom : ℕ → List ℕ → Type 0
+IsCompiledFrom k = B.IsCompiledFrom P.platform L.defaults (Mir.program_at k) 2
+
+abbrev pub Witnesses : ℕ → Type 0
+Witnesses k = (result : O.Outcome) → W.Witness (Mir.program_at k) 2 k result
+
+abbrev pub Invariant : List ℕ → ℕ → Type 1
+Invariant code k = (result : O.Outcome) → G.Graph code k result
+
+abbrev pub behavior : List ℕ → O.Outcome → S.Run → R.Behavior
+behavior code result r n = P.observe result (G.view (S.state code result r n))
+
+canonical : (k : ℕ) (result : O.Outcome) (n : ℕ)
+    → P.observe result (G.expected k result n) ≡ C.canonical_for k result n
+canonical _ _ zero = refl
+canonical _ _ (suc zero) = refl
+canonical _ _ (suc (suc zero)) = refl
+canonical _ O.refused (suc (suc (suc _))) = refl
+canonical _ O.denied (suc (suc (suc _))) = refl
+canonical _ O.success (suc (suc (suc _))) = refl
+
+silent : (k : ℕ) (result : O.Outcome) (fds : Descriptors) (n : ℕ)
+    → IsRunFrom fds (C.canonical_for k result n).trace
+silent _ _ _ zero = stops
+silent _ _ _ (suc zero) = stops
+silent _ O.refused _ (suc (suc zero)) = stops
+silent _ O.refused _ (suc (suc (suc _))) = stops
+silent _ O.denied _ (suc (suc zero)) = stops
+silent _ O.denied _ (suc (suc (suc _))) = stops
+silent _ O.success _ (suc (suc zero)) = stops
+silent _ O.success _ (suc (suc (suc _))) = stops
+
+mod _ (code : List ℕ) (k : ℕ) (g : Invariant code k) (result : O.Outcome) (r : S.Run) where
+  pub matches : (n : ℕ)
+      → behavior code result r n ≡ C.canonical_for k result (S.phase (g result) r n)
+  matches n =
+      ap (λ s. P.observe result (G.view s)) (S.same (g result) r n)
+      ∙ ap (P.observe result) (S.holds (g result) r n).observation
+      ∙ canonical k result (S.phase (g result) r n)
+
+  pub shape : S.Fair code result r → S.Alive r → O.ShapeFor k (behavior code result r) result
+  shape fair alive =
+      C.shape_for k result (behavior code result r) (S.phase (g result) r)
+        (S.monotone (g result) r) (S.eventual (g result) r alive fair) matches
+
+  pub explains : Witnesses k → (hang : R.HangingCalls) → S.Fair code result r → S.Alive r
+      → R.Explanation (source k) hang (behavior code result r)
+  explains witness hang fair alive =
+      W.explain (Mir.program_at k) 2 k result (witness result) hang
+        (behavior code result r) (shape fair alive)
+
+  pub prefix : Witnesses k → (n : ℕ) → B.MayShow (source k) (behavior code result r n)
+  prefix witness n =
+      subst (B.MayShow (source k)) (sym (matches n))
+        (C.may_show_for (Mir.program_at k) 2 k result (witness result) (S.phase (g result) r n))
+
+  pub tables : (fds : Descriptors) (n : ℕ) → IsRunFrom fds (behavior code result r n).trace
+  tables fds n = subst (λ s. IsRunFrom fds s.trace) (sym (matches n))
+      (silent k result fds (S.phase (g result) r n))
+
+abbrev signature : Function → Type 0
+signature f = (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+
+mod _ (image code : List ℕ) (k : ℕ) (loaded : ELF.Loaded image code)
+    (g : Invariant code k) (w : Witnesses k) where
+  mod _ (h : P.Host) (l : ELF.Launch) (hang : R.HangingCalls) (a : P.Policy) where
+    abbrev first : P.Task
+    first = P.begin h image code l
+
+    abbrev result : O.Outcome
+    result = P.answer a image l
+
+    abbrev graph : G.Graph code k result
+    graph = g result
+
+    -- This is a statement about each actual machine step at any prefix.
+    -- Reachability does not require a fair or a surviving schedule.
+    at_time : (r : S.Run) (n : ℕ) → (x : G.Node) × (x.machine ≡ S.state code result r n)
+        × G.Valid code k result x
+    at_time r n = (S.watch graph r n, sym (S.same graph r n), S.holds graph r n)
+
+    runs : ELF.valid image l ≡ true
+        → B.RunsAs P.platform (source k) hang first (P.machine h hang first a)
+    runs valid = record {
+      is_defined = λ r n.
+          let (_, eq, proof) = at_time r n in
+          subst (λ s. M.defined s ≡ true) eq proof.safe;
+      keeps_to_subset = λ _ (r, n, same).
+          let (_, eq, proof) = at_time r n in
+          subst (λ t. M.subset t.words result t.cpu ≡ true) (sym same)
+            (subst (λ s. M.subset code result s ≡ true) eq proof.subset);
+      has_rights = λ _ (r, n, same).
+          let (_, eq, proof) = at_time r n in
+          subst (P.rights result) (sym same)
+            (loaded, ELF.environment image l valid,
+             subst (λ s. M.authorized code result s ≡ true) eq proof.rights, P.room a image l);
+      waits_for_return = λ r n.
+          let (_, eq, proof) = at_time r n in
+          subst (λ s. M.waits result s ≡ true) eq proof.waits;
+      follows_table = λ _ (r, n, same).
+          subst (λ t. IsRunFrom h.loader.inherited t.snapshot.trace) (sym same)
+            (tables code k g result r h.loader.inherited n);
+      is_explained = λ _ (r, n, same).
+          subst (λ t. B.MayShow (source k) t.snapshot) (sym same)
+            (prefix code k g result r w n);
+      is_allowed = λ r fair alive.
+          ∣ explains code k g result r w hang fair alive ∣₁;
+    }
+
+    all_starts : (t : P.Task) → P.start h hang image l t
+        → B.RunsAs P.platform (source k) hang t (P.machine h hang t a)
+    all_starts t (ws, begun, same) =
+        let (valid, exact) = loaded.only l ws begun in
+        subst (λ root. B.RunsAs P.platform (source k) hang root (P.machine h hang root a))
+          (sym (same ∙ ap (λ actual. P.begin h image actual l) exact)) (runs valid)
+
+  pub compiled : IsCompiledFrom k image
+  compiled = record {
+    is_for_linux = (refl, refl);
+    has_signature = λ f same. subst signature (some-injective (Mir.parent k) f same)
+        (refl, refl, refl);
+    is_executable = record {
+      loads = λ l valid. (code, loaded.loads l valid);
+      no_writable_code = (loaded.no_writable_code, loaded.stack_permissions, loaded.no_interpreter);
+      locals_size = 0;
+      locals_need_it = ([], tt, omega);
+      runs = λ h l hang t _ _ s a. all_starts h l hang a t s;
+    };
+  }

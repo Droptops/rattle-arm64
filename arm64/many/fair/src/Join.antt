@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Connecting two symbolic paths preserves the intermediate running state.
+-- In particular no fuel bound is needed for a prefix of arbitrary size.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from RattleBehavior.Budget use mapped_bytes, new_threads
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use State, Steps, first_step, no_steps
+from RattleManyFair.Bridge use Plain, Witness, extend, last_state
+from RattleManyFair.Budget use count, next
+from RattleManyFair.Observation use Outcome, attempts
+from RattleManyMir use begins_at, program_at, start_at
+from std.Path use refl, subst, ◌≡◌
+
+mod _ {p : Program} where
+  abbrev chain : {x y z : State} → Steps p x y → Steps p y z → Steps p x z
+  chain (no_steps _) rest = rest
+  chain (first_step step tail) rest = first_step step (chain tail rest)
+
+  abbrev duration : {x y : State} → Steps p x y → ℕ
+  duration (no_steps _) = 0
+  duration (first_step _ steps) = suc (duration steps)
+
+  midpoint : {x y z : State} (left : Steps p x y) (right : Steps p y z)
+      → y ≡ (extend (chain left right)).run.state (duration left)
+  midpoint (no_steps _) right = (extend right).initial
+  midpoint (first_step _ tail) right = midpoint tail right
+
+pub witness : (n : ℕ) (result : Outcome) (middle : State)
+    → Steps (program_at n) (start_at n) middle
+    → Steps (program_at n) middle (last_state result)
+    → Plain middle
+    → 4096 ≤ next middle mapped_bytes
+    → attempts n result + 1 ≤ count middle + next middle new_threads
+    → Witness n result
+witness n result middle left right quiet bytes threads =
+    let whole = chain left right in
+    let joined = midpoint left right in
+    let first = (extend whole).initial in
+    record {
+      path = (start_at n, begins_at n, whole);
+      time = duration left;
+      began = subst Plain first refl;
+      one = subst (λ s. count s ≡ 1) first refl;
+      running_at = subst Plain joined quiet;
+      bytes = subst (λ s. 4096 ≤ next s mapped_bytes) joined bytes;
+      threads = subst (λ s. attempts n result + 1 ≤ count s + next s new_threads) joined threads;
+    }

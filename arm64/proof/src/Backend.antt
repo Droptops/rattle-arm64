@@ -1,0 +1,87 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Factored from rattle/compiler/backend/refinement/linux/specs/Executable.antt.
+-- ISA, ELF, machine and kernel operations are ports. The signature, Linux
+-- table, behavior relation, progress obligations and quantifiers are shared.
+from Prim.Native.Nat use ℕ
+from RattleBehavior.Behavior use
+    Allows, Explains, HangingCalls, IsSafe, Snapshot, Source, StartsIn
+from RattleBehavior.Budget use RuntimeConfig
+from RattleBehavior.Locals use LocalsNeed
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use main_call
+from RattleLanguage.Syntax use Function, FunctionId, Ty, u8
+from RattleLanguage.Target use Target
+from RattleLinux.SystemCalls use linux_calls
+from RattleLinuxDescriptors.Table use Descriptors, IsRunFrom
+use RattleMachine.Fairness as Mir
+from std.List use []
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub MayShow : Source → Snapshot → Type 0
+MayShow source seen = ∥ (
+    (run : Mir.Run source.program) × (time : ℕ) × StartsIn source (run.state 0)
+    × Explains source run time seen) ∥₁
+
+pub record Execution (Process : Type 0) : Type 1 where
+  pub Defined : Type 0
+  pub Reachable : Process → Type 0
+  pub KeepsToSubset : Source → Process → Type 0
+  pub HasRights : Process → Type 0
+  pub WaitsForReturn : Type 0
+  pub Run : Type 0
+  pub state : Run → ℕ → Process
+  pub Fair : Run → Type 0
+  pub NeverKilled : Run → Type 0
+
+pub record Platform : Type 1 where
+  pub target : Target
+  pub File : Type 0
+  pub Host : Type 0
+  pub Launch : Type 0
+  pub Process : Type 0
+  pub Allocator : Type 0
+  pub Valid : File → Launch → Type 0
+  pub Loadable : File → Launch → Type 0
+  pub HasNoWritableCode : File → Type 0
+  pub launched : Launch → ℕ → Source → Source
+  pub IsHost : Source → Host → Launch → Type 0
+  pub IsStart : Host → HangingCalls → File → Launch → Process → Type 0
+  pub inherited : Process → Descriptors
+  pub snapshot : Process → Snapshot
+  pub machine : Host → HangingCalls → Process → Allocator → Execution Process
+
+mod _ (p : Platform) where
+  pub record RunsAs (source : Source) (hang : HangingCalls) (start : p.Process)
+      (sys : Execution p.Process) : Type 0 where
+    pub is_defined : sys.Defined
+    pub keeps_to_subset : (now : p.Process) → sys.Reachable now → sys.KeepsToSubset source now
+    pub has_rights : (now : p.Process) → sys.Reachable now → sys.HasRights now
+    pub waits_for_return : sys.WaitsForReturn
+    pub follows_table : (now : p.Process)
+        → sys.Reachable now → IsRunFrom (p.inherited start) (p.snapshot now).trace
+    pub is_explained : (now : p.Process)
+        → sys.Reachable now → MayShow source (p.snapshot now)
+    pub is_allowed : (run : sys.Run) → sys.Fair run → sys.NeverKilled run
+        → Allows source hang λ time. p.snapshot (sys.state run time)
+
+  pub record IsExecutableOf (source : Source) (file : p.File) : Type 0 where
+    pub loads : (launch : p.Launch) → p.Valid file launch → p.Loadable file launch
+    pub no_writable_code : p.HasNoWritableCode file
+    pub locals_size : ℕ
+    pub locals_need_it : LocalsNeed source.program.declarations locals_size
+    pub runs : (host : p.Host) (launch : p.Launch) (hang : HangingCalls) (start : p.Process)
+        → IsSafe (p.launched launch locals_size source)
+        → p.IsHost (p.launched launch locals_size source) host launch
+        → p.IsStart host hang file launch start
+        → (allocator : p.Allocator)
+        → RunsAs (p.launched launch locals_size source) hang start (p.machine host hang start allocator)
+
+  pub record IsCompiledFrom (defaults : RuntimeConfig) (program : Program) (main : FunctionId)
+      (file : p.File) : Type 0 where
+    pub is_for_linux : (program.declarations.target ≡ p.target) × (program.system_calls ≡ linux_calls)
+    pub has_signature : (f : Function) → program.functions main ≡ some f
+        → (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+    pub is_executable : IsExecutableOf
+        (record { program = program; main = main_call main; config = defaults }) file

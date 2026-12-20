@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Quantifiers and Linux conditions follow RattleArmProof.Backend.
+-- No behavior or fairness theorem about a constructed MIR run is an input.
+from Prim.Native.Nat use ℕ
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+from RattleBehavior.Budget use RuntimeConfig
+from RattleBehavior.Locals use LocalsNeed
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use main_call
+from RattleLanguage.Syntax use Function, Ty, u8
+from RattleLinux.SystemCalls use linux_calls
+from RattleLinuxDescriptors.Table use IsRunFrom
+use RattleRefinement.Local as L
+from std.List use []
+from std.Option use some, some-injective
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (p : B.Platform) (src : R.Source) (hang : R.HangingCalls) (start : p.Process)
+    (sys : B.Execution p.Process) where
+  pub record Simulation : Type 0 where
+    pub defined : sys.Defined
+    pub subset : (s : p.Process) → sys.Reachable s → sys.KeepsToSubset src s
+    pub rights : (s : p.Process) → sys.Reachable s → sys.HasRights s
+    pub waits : sys.WaitsForReturn
+    pub descriptors :
+        (s : p.Process) → sys.Reachable s → IsRunFrom (p.inherited start) (p.snapshot s).trace
+    -- Reachability may have been defined inductively, separately from runs.
+    pub cover : (s : p.Process) → sys.Reachable s → (r : sys.Run) × (t : ℕ) × s ≡ sys.state r t
+    pub diagram : (r : sys.Run) → L.Diagram src λ t. p.snapshot (sys.state r t)
+    pub progress : (r : sys.Run) → sys.Fair r → sys.NeverKilled r → L.Progress (diagram r) hang
+
+  pub runs_as : Simulation → B.RunsAs p src hang start sys
+  runs_as sim = record {
+    is_defined = sim.defined;
+    keeps_to_subset = sim.subset;
+    has_rights = sim.rights;
+    waits_for_return = sim.waits;
+    follows_table = sim.descriptors;
+    is_explained = λ s path.
+        let (r, t, eq) = sim.cover s path in
+        subst (λ state. B.MayShow src (p.snapshot state)) (sym eq) (L.prefix (sim.diagram r) t);
+    is_allowed = λ r fair alive. L.allows (sim.diagram r) hang (sim.progress r fair alive);
+  }
+
+abbrev pub source : RuntimeConfig → Program → ℕ → R.Source
+source cfg prog main = record { program = prog; main = main_call main; config = cfg }
+
+abbrev pub Signature : Function → Type 0
+Signature f = (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+
+mod _ (p : B.Platform) (cfg : RuntimeConfig) (prog : Program) (main : ℕ) (file : p.File) where
+  pub record Obligations : Type 0 where
+    pub linux : (prog.declarations.target ≡ p.target) × (prog.system_calls ≡ linux_calls)
+    pub entry : (f : Function) × (prog.functions main ≡ some f) × Signature f
+    pub load : (launch : p.Launch) → p.Valid file launch → p.Loadable file launch
+    pub permissions : p.HasNoWritableCode file
+    pub size : ℕ
+    pub locals : LocalsNeed prog.declarations size
+    pub simulate : (host : p.Host) (launch : p.Launch) (hang : R.HangingCalls) (start : p.Process)
+        → R.IsSafe (p.launched launch size (source cfg prog main))
+        → p.IsHost (p.launched launch size (source cfg prog main)) host launch
+        → p.IsStart host hang file launch start
+        → (allocator : p.Allocator)
+        → Simulation p
+            (p.launched launch size (source cfg prog main))
+            hang start
+            (p.machine host hang start allocator)
+
+  pub compiled : Obligations → B.IsCompiledFrom p cfg prog main file
+  compiled ob = record {
+    is_for_linux = ob.linux;
+    has_signature =
+        λ f eq. subst Signature (some-injective ob.entry.0 f (sym ob.entry.1 ∙ eq)) ob.entry.2;
+    is_executable = record {
+      loads = ob.load;
+      no_writable_code = ob.permissions;
+      locals_size = ob.size;
+      locals_need_it = ob.locals;
+      runs = λ host launch hang start safe available first allocator.
+          runs_as p (p.launched launch ob.size (source cfg prog main)) hang start
+            (p.machine host hang start allocator)
+            (ob.simulate host launch hang start safe available first allocator);
+    };
+  }

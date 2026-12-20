@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleArmLinuxProof.Model use target
+from RattleArmLinuxProof.Link use known
+from RattleArmProof.Typed use limits
+from RattleLinux.SystemCalls use linux_calls
+from RattleContracts.Crate {0} use crate, no_exports
+from RattleContracts.Program {0} use program_of, standalone
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use
+    Function, Statement, acquire_release, addr, arm, atomic_load, atomic_store, bool, constant,
+    copy, function, function_pointer, int, intrinsic, loop, map_pages, non_null, otherwise,
+    raw_pointer, return, skip, spawn, switch, u32, u64, u8, unit, usize, wait, wake, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleMachineTests.Build use fn, word, ◌≔◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub a_byte : ℕ → Value
+a_byte n = Value.int u8 (pos n)
+
+abbrev pub parent : ℕ → Function
+parent k = fn [] (int u8) [ raw_pointer, usize, non_null, bool, unit, int u32 ]
+    λ page n entry started nothing count.
+      page ≔ intrinsic map_pages [ word 4096 ]
+      ⨾ n ≔ intrinsic addr [ copy page ]
+      ⨾ switch (copy n) (arm [ 0 ] (return (constant (int u8) 1) ⨾ skip) (otherwise skip))
+      ⨾ entry ≔ function_pointer (function 3 [])
+      ⨾ started ≔ intrinsic spawn [ copy entry, copy page, constant (int u64) 0 ]
+      ⨾ Statement.cond (copy started) skip (return (constant (int u8) 2) ⨾ skip)
+      ⨾ loop (
+          nothing ≔ intrinsic wait [ copy page, constant (int u32) 0 ]
+          ⨾ count ≔ intrinsic (atomic_load acquire_release (int u32)) [ copy page ]
+          ⨾ switch (copy count)
+            (arm [ k ] (return (constant (int u8) k) ⨾ skip) (otherwise skip))
+          ⨾ skip)
+      ⨾ skip
+
+abbrev pub child : ℕ → Function
+child k = fn [ raw_pointer ] unit [ unit ] λ flag nothing.
+    nothing ≔ intrinsic (atomic_store acquire_release (int u32)) [ copy flag, constant (int u32) k ]
+    ⨾ nothing ≔ intrinsic wake [ copy flag, constant (int u32) 1 ]
+    ⨾ return (constant unit 0) ⨾ skip
+
+abbrev pub functions : ℕ → List (ℕ × Function)
+functions k = [ (2, parent k), (3, child k) ]
+
+abbrev pub program_at : ℕ → Program
+program_at k = program_of
+    (record (standalone target known.valid limits) { system_calls = linux_calls })
+    [ crate no_exports (functions k) ]

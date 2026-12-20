@@ -1,0 +1,39 @@
+fn read_chunk(p: u64) -> u64 {
+    let mut n = sys_read(0, p, 65536);
+    while n == 18446744073709551612u64 {
+        n = sys_read(0, p, 65536);
+    }
+    n
+}
+
+fn write_all(p: u64, count: u64) -> bool {
+    let mut sent = 0u64;
+    while sent < count {
+        let n = sys_write(1, p + sent, count - sent);
+        if n != 18446744073709551612u64 {
+            if n == 0 || n > count - sent { return false; }
+            sent = sent + n;
+        }
+    }
+    true
+}
+
+fn worker(p: u64) -> u64 {
+    let mut count = read_chunk(p);
+    while count != 0 {
+        if count > 65536 { return 1; }
+        if !write_all(p, count) { return 1; }
+        count = read_chunk(p);
+    }
+    0
+}
+
+fn main() -> u8 {
+    let p = rt_alloc(65536, 8);
+    if p == 0 { return 2; }
+    let child = rt_spawn(0, p);
+    if child == 0 { rt_free(p); return 2; }
+    let status = rt_join(child);
+    rt_free(p);
+    status as u8
+}

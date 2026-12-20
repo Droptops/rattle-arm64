@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod ExtraImage
+pub mod Extra
+pub mod Environment
+pub mod Worker
+pub mod Parent
+pub mod Schedule
+pub mod Clone
+pub mod Errors
+
+use GlibcJoin.Machine as M
+use GlibcJoin.Create as C
+use GlibcJoin.Loop as L
+from GlibcJoin.Join use pd, tid, stack, dest, back
+from Prim.Native.Nat use ℕ, ◌-◌
+from std.Path use refl, ap, ◌≡◌
+from std.List use List, ◌∷◌
+from std.Bool use true
+from native.List use get_or
+
+-- The worker and the parent both execute from a common fork image.
+-- Here the parent does not take a single step before the worker exits.
+abbrev pub early : L.Slot → ℕ → ℕ → M.CPU
+early slot v a =
+    let w = Worker.exit (λ _ _. (C.child Worker.arg).ram) v a in
+    let p = record (C.granted Worker.arg 12345) { ram = w.ram } in
+    let mask = M.run 180 (M.store p tid 0) in
+    let parent = M.run 50 (M.resume mask mask.pc 0) in
+    let c = M.put (M.resume parent 0x86ff0 pd) 1 (L.pointer slot) in
+    M.run 300 c
+
+pub worker_first : (s : L.Slot) (v a : ℕ)
+    → L.Returned (L.expected s a) (L.first ∷ (C.parent Worker.arg).atomic) (early s v a)
+       × ((early s v a).ram (dest - 8) ≡ v)
+worker_first L.save v a = ((refl, refl, refl, refl, refl), refl)
+worker_first L.skip v a = ((refl, refl, refl, refl, refl), refl)
+
+pub record Delivery (s : L.Slot) (v a : ℕ) (end : M.CPU) : Type 0 where
+  pub returns : end.pc ≡ back
+  pub ready : end.status ≡ M.boundary
+  pub status : end.reg 0 ≡ 0
+  pub frame : end.reg 31 ≡ stack
+  pub consumed : end.ram tid ≡ 0xffffffff
+  pub result : end.ram dest ≡ L.expected s a
+  pub value : end.ram (dest - 8) ≡ v
+
+mod _ (clock : Schedule.Clock) (env : Schedule.Environment) (s : L.Slot) (v a : ℕ) where
+  pub delivered : {end : M.CPU}
+      → Schedule.Execution clock env s v a 0 (Schedule.initial clock env s v a) end → Delivery s v a end
+  delivered run =
+      let h = (Schedule.prefix clock env s v a).0 in
+      let ok = (Schedule.every clock env s v a h run).1.1 in
+      let at : ℕ → List (ℕ × ℕ) → ℕ = λ i xs. (get_or xs i (0, 1)).1 in
+      record {
+        returns = ok.0.0; ready = ok.0.1; status = ap (at 0) ok.0.2;
+        frame = ap (at 13) ok.0.2; consumed = ap (at 0) ok.0.3;
+        result = ap (at 2) ok.0.3; value = ok.1;
+      }
+
+  pub checked : (end : M.CPU)
+      × Schedule.Execution clock env s v a 0 (Schedule.initial clock env s v a) end
+      × Delivery s v a end
+      × Environment.only Environment.child (Worker.exit env.worker v a).journal ≡ true
+      × ((Worker.exit env.worker v a).reg 8 ≡ 93)
+  checked =
+      let (end, run) = Schedule.schedule clock env s v a in
+      (end, run, delivered run, Worker.private_writes env.worker v a,
+          (Worker.retired env.worker v a).5)
+
+abbrev quiet : Schedule.Environment
+quiet = record {
+  parent = λ _ _ . 0; worker = λ _ _ _ . 0;
+  waiter = λ _ _ _ . 0; resume = λ _ _ _ . 0;
+}
+
+-- Give a concrete input for every possible clear timestamp.
+pub instance_at : (tick v a : ℕ) (slot : L.Slot) →
+    let clock = Schedule.sample tick (λ _. true) in
+    (end : M.CPU) × Schedule.Execution clock quiet slot v a 0
+      (Schedule.initial clock quiet slot v a) end × Delivery slot v a end
+instance_at tick v a slot =
+    let ok = checked (Schedule.sample tick (λ _. true)) quiet slot v a in
+    (ok.0, ok.1, ok.2)

@@ -1,0 +1,130 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Typed fragment of the ArmARM-N.a relations. Every event in this
+-- fragment is an explicit memory access to one location. Read and
+-- write events are disjoint even for the two halves of one RMW.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌%◌
+use ManyCoherence.Cat as C
+from std.Path use refl, sym, ◌≡◌
+
+pub data Read : Type 0 where
+  fetch load : ℕ → Read
+
+abbrev pub event : Read → C.Event
+event (fetch i) = C.amo i
+event (load i) = C.parent i
+
+abbrev pub rf : C.Trace → ℕ → Read → Type 0
+rf g w (fetch i) = (i < g.writers) × (w ≡ g.source i)
+rf g w (load i) = (i < g.loads) × (w ≡ g.selected i)
+
+abbrev pub co : C.Trace → ℕ → ℕ → Type 0
+co g v w = (v < w) × (w ≤ g.writers)
+
+-- fr = (rf^-1 ; co) minus identity. The domain and codomain
+-- of this composition are disjoint, so identity is impossible.
+abbrev pub fr : C.Trace → Read → ℕ → Type 0
+fr g r w = (v : ℕ) × rf g v r × co g v w
+
+abbrev pub rmw : C.Trace → Read → ℕ → Type 0
+rmw g (fetch i) w = (i < g.writers) × (w ≡ suc i)
+rmw _ (load _) _ = ⊥
+
+-- Explicit same-location read-read program order. A worker
+-- contributes only one read, and the parent has no write.
+abbrev pub po : C.Trace → Read → Read → Type 0
+po g (load i) (load j) = (i < j) × (j < g.loads)
+po _ _ _ = ⊥
+
+-- Separate identities for initialization, parent, worker threads.
+abbrev pub writer : C.Trace → ℕ → ℕ
+writer _ zero = 0
+writer g (suc i) = suc (suc (g.owner (suc i)))
+
+abbrev pub reader : C.Trace → Read → ℕ
+reader g (fetch i) = writer g (suc i)
+reader _ (load _) = 1
+
+abbrev pub same : C.Trace → Read → ℕ → Type 0
+same g r w = reader g r ≡ writer g w
+
+-- Transitive closure of the relevant aob, Exp-obs, Exp-haz-ob
+-- generators. Optional sca-class relations are used as identities.
+pub data OB (g : C.Trace) : C.Event → C.Event → Type 0 where
+  aob : (r : Read) (w : ℕ) → rmw g r w → OB g (event r) (C.write w)
+  rfe : (w : ℕ) (r : Read) → rf g w r → (same g r w → ⊥)
+      → OB g (C.write w) (event r)
+  co_ext : (v w : ℕ) → co g v w → (writer g v ≡ writer g w → ⊥)
+      → OB g (C.write v) (C.write w)
+  fre : (r : Read) (w : ℕ) → fr g r w → (same g r w → ⊥)
+      → OB g (event r) (C.write w)
+  hazard : (a b : Read) (w : ℕ) → po g a b → fr g b w → (same g b w → ⊥)
+      → OB g (event a) (C.write w)
+  trans : {x y z : C.Event} → OB g x y → OB g y z → OB g x z
+
+abbrev pub split : C.Trace → Read → ℕ → Type 0
+split g r w = (k : ℕ) × fr g r k × co g k w
+
+abbrev pub internal : C.Trace → Read → ℕ → Type 0
+internal g r w = (k : ℕ) × fr g r k × same g r k × co g k w × (writer g k ≡ writer g w)
+
+-- For this event shape poRW is precisely rmw. The atomic exception
+-- retains both internal edges, including the existential middle write.
+pub record Axioms (g : C.Trace) : Type 0 where
+  pub external : (x : C.Event) → OB g x x → ⊥
+  pub coRW : (r : Read) (w : ℕ) → rmw g r w → rf g w r → ⊥
+  pub atomic : (r : Read) (w : ℕ) → rmw g r w → split g r w → internal g r w
+
+-- Facts supplied when extracting an execution. There is deliberately
+-- no rf monotonicity or immediate-predecessor assumption here.
+pub record Shape (n : ℕ) (g : C.Trace) : Type 0 where
+  pub count : g.writers ≤ n
+  pub small : n < C.width
+  pub unique : (a b : ℕ) → 0 < a → a ≤ g.writers → 0 < b → b ≤ g.writers
+      → g.owner a ≡ g.owner b → a ≡ b
+  pub source_in : (i : ℕ) → i < g.writers → g.source i ≤ g.writers
+  pub selected_in : (i : ℕ) → i < g.loads → g.selected i ≤ g.writers
+  pub initial : g.value 0 ≡ 0
+  pub update : (i : ℕ) → i < g.writers → g.value (suc i) ≡ (C.old g i + 1) % C.width
+
+name : (g : C.Trace) (a b : ℕ) → 0 < a → 0 < b
+    → writer g a ≡ writer g b → g.owner a ≡ g.owner b
+name _ zero _ impossible _ _ = absurd (omega only impossible)
+name _ _ zero _ impossible _ = absurd (omega only impossible)
+name _ (suc _) (suc _) _ _ eq = omega only eq
+
+other : (g : C.Trace) (i w : ℕ) → same g (load i) w → ⊥
+other g i zero eq = omega only eq
+other g i (suc w) eq = omega only eq
+
+mod _ (n : ℕ) (g : C.Trace) (s : Shape n g) where
+  pub lift : {a b : C.Event} → C.Ob g a b → OB g a b
+  lift (C.rmw i lt) = aob (fetch i) (suc i) (lt, refl)
+  lift (C.read_from i valid pos le ne) = rfe (g.source i) (fetch i) (valid, refl)
+      (λ eq. ne (s.unique (g.source i) (suc i) pos le omega valid
+        (name g (g.source i) (suc i) pos omega (sym eq))))
+  lift (C.coherence i j pos lt le) = co_ext i j (lt, le)
+      (λ eq. let same_rank = s.unique i j pos (omega only (lt, le)) (omega only lt) le
+                  (name g i j pos (omega only lt) eq) in
+             omega only (lt, same_rank))
+  lift (C.read_parent i valid _ _) = rfe (g.selected i) (load i) (valid, refl)
+      (other g i (g.selected i))
+  lift (C.hazard i j k lt valid back le) = hazard (load i) (load j) k
+      (lt, valid) (g.selected j, (valid, refl), (back, le)) (other g j k)
+  lift (C.compose a b) = trans (lift a) (lift b)
+
+  pub project : Axioms g → C.Conditions n g
+  project a = record {
+      count = s.count; small = s.small; unique = s.unique;
+      source_in = s.source_in; selected_in = s.selected_in;
+      initial = s.initial; update = s.update;
+      external = λ e bad. a.external e (lift bad);
+      coRW = λ i lt eq. a.coRW (fetch i) (suc i) (lt, refl) (lt, sym eq);
+      atomic = λ i j lt left right.
+          let fr_edge : fr g (fetch i) j =
+                (g.source i, (lt, refl), (left, omega only (right, lt))) in
+          let (k, edge, _, prior, internal_co) =
+                a.atomic (fetch i) (suc i) (lt, refl) (j, fr_edge, (right, lt)) in
+          let (v, read_edge, order) = edge in
+          let back : g.source i < k = omega only (read_edge.1, order.0) in
+          (k, back, prior.0, name g k (suc i) (omega only back) omega internal_co);
+  }

@@ -1,0 +1,10 @@
+AArch64 CAS_BOTH_ZERO
+{
+ 0:X6=x; 1:X6=x;
+}
+ P0                  | P1                  ;
+ MOV W0,#0           | MOV W0,#0           ;
+ MOV W1,#1           | MOV W1,#2           ;
+ CASAL W0,W1,[X6]    | CASAL W0,W1,[X6]    ;
+
+exists (0:X0=0 /\ 1:X0=0)

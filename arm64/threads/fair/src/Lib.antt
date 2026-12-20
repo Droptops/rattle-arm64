@@ -1,0 +1,112 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleArmProof.Fair.
+pub mod Observation
+pub from RattleThreadFair.Observation use
+    Outcome, Shape, ShapeFor, cloned, denied, mapping, refused, success, value, value_for
+pub mod Bridge
+pub mod Cuts
+from Prim.Native.Nat use ℕ, ◌≤◌
+from RattleArmProof.Fair use MayShow, blank, source
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use
+    Behavior, Explains, Explanation, HangingCalls, Source, exited, is_running, running
+from RattleBehavior.Budget use mapped_bytes, new_threads, usage
+from RattleMachine.Fairness use Run
+use RattleThreadMir as Mir
+from RattleTrees.Proofs.Tree use root-node
+from std.Path use ◌≡◌
+
+abbrev pub src : Source
+src = source Mir.program 2 defaults
+
+abbrev path : (result : Outcome) → Bridge.Ends Mir.program 2 42 result
+path refused = Mir.refused
+path denied = Mir.denied
+path success = Mir.mapped
+
+abbrev trial : Outcome → Run Mir.program
+trial result = Bridge.path_run Mir.program 2 42 result (path result)
+
+abbrev map_time : ℕ
+map_time = 2
+
+abbrev clone_time : ℕ
+clone_time = 4
+
+size : (result : Outcome) → Bridge.requests ((trial result).state map_time) mapped_bytes ≡ 4096
+size refused = rw root-node
+size denied = rw root-node
+size success = rw root-node
+
+-- MIR reaches map_pages after entering main and reserving its frame.
+-- A spawn is the next public resource request on a successful mapping.
+at_start : (result : Outcome) → Explains src (trial result) 0 (blank running)
+at_start refused = (is_running, λ _. omega, λ _. omega, λ _. omega)
+at_start denied = (is_running, λ _. omega, λ _. omega, λ _. omega)
+at_start success = (is_running, λ _. omega, λ _. omega, λ _. omega)
+
+at_page : (result : Outcome) → Explains src (trial result) map_time (mapping result running)
+at_page refused = (is_running,
+    Bridge.at_map ((trial refused).state map_time) (usage defaults (trial refused) map_time)
+      (size refused),
+    λ _. omega, λ _. omega)
+at_page denied = (is_running,
+    Bridge.at_map ((trial denied).state map_time) (usage defaults (trial denied) map_time)
+      (size denied),
+    λ _. omega, λ _. omega)
+at_page success = (is_running,
+    Bridge.at_map ((trial success).state map_time) (usage defaults (trial success) map_time)
+      (size success),
+    λ _. omega, λ _. omega)
+
+abbrev attempt : Outcome → ℕ
+attempt refused = map_time
+attempt _ = clone_time
+
+at_thread :
+    (result : Outcome) → Explains src (trial result) (attempt result) (cloned result running)
+at_thread refused = at_page refused
+at_thread denied = (is_running,
+    Bridge.at_clone ((trial denied).state clone_time) (usage defaults (trial denied) clone_time)
+      (rw root-node) (rw root-node),
+    λ _. omega, λ _. omega)
+at_thread success = (is_running,
+    Bridge.at_clone ((trial success).state clone_time) (usage defaults (trial success) clone_time)
+      (rw root-node) (rw root-node),
+    λ _. omega, λ _. omega)
+
+ordered : (result : Outcome) → map_time ≤ attempt result
+ordered refused = omega
+ordered _ = omega
+
+pub witness : (result : Outcome) → Bridge.Witness Mir.program 2 42 result
+witness result = record {
+  path = path result;
+  map_time = map_time;
+  clone_time = attempt result;
+  ordered = ordered result;
+  initial = at_start result;
+  map_visible = at_page result;
+  clone_visible = at_thread result;
+}
+
+pub before_map : MayShow src (blank running)
+before_map = Bridge.before_map Mir.program 2 42 success (witness success)
+
+pub after_map : (result : Outcome) → MayShow src (mapping result running)
+after_map result = Bridge.after_map Mir.program 2 42 result (witness result)
+
+pub after_clone : (result : Outcome) → MayShow src (cloned result running)
+after_clone result = Bridge.after_clone Mir.program 2 42 result (witness result)
+
+pub after_exit : (result : Outcome) → MayShow src (cloned result (exited (value result)))
+after_exit result = Bridge.after_exit Mir.program 2 42 result (witness result)
+
+pub explain : (result : Outcome) (hang : HangingCalls) (b : Behavior)
+    → Shape b result
+    → Explanation src hang b
+explain result = Bridge.explain Mir.program 2 42 result (witness result)
+
+pub may_show : (result : Outcome) (n : ℕ) → MayShow src (Cuts.canonical result n)
+may_show result = Cuts.may_show_for Mir.program 2 42 result (witness result)

@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- This additional execution proof is for the exact dynamic.rt worker
+-- and LSE helper selected from the same ELF as the translation witness.
+use GeneralAtomics as GA
+use LinkedAtomics as AT
+use GeneralMemory.Relations as Rel
+use GeneralMemory.Laws as Laws
+from Prim.Native.Nat use bit_and, ◌<◌
+from native.Bool use ltb
+from std.Bool use ◌||◌
+-- INSERT WORKER
+
+abbrev counter : ℕ
+counter = 0x100000000
+
+abbrev function : B.Piece
+function = get_or observed.functions 0 (0, 0, [])
+
+abbrev workPC : ℕ
+workPC = 0x880000 + 4 * function.1
+
+abbrev opPC : ℕ
+opPC = 0x880000 + AT.site7.start
+
+abbrev helperPC : ℕ
+helperPC = 0x880000 + AT.site7.target
+
+abbrev workFetch : ℕ → ℕ
+workFetch pc = cond (leb helperPC pc) (lookup pc helperPC AT.site7.helper)
+    (cond (leb workPC pc) (lookup pc workPC function.2)
+    (cond (leb (0x880000 + 4 * layout.dispatch) pc)
+        (lookup pc (0x880000 + 4 * layout.dispatch) observed.workers)
+    (cond (leb opPC pc) (lookup pc opPC AT.site7.body)
+      (lookup pc pltPC pltText))))
+
+-- Additional integer operations needed by the runtime bounds check.
+abbrev flags : M.CPU → ℕ → ℕ → M.CPU
+flags c x y = record c { equal = eqb x y; high = ltb y x }
+
+abbrev workStep : M.CPU → M.CPU
+workStep c =
+    let w = workFetch c.pc in
+    let k = M.jump c (c.pc + 4) in
+    cond (eqb w 0xf100013f) (flags k (c.reg 9) 0)
+    (cond (eqb w 0xf27df83f) (flags k (bit_and (c.reg 1) 0xfffffffffffffffb) 0)
+    (cond (eqb w 0xfa411800) (cond c.equal (record k { equal = false; high = false })
+         (flags k (c.reg 0) 1))
+    (cond (eqb w 0x9ad40a60) (M.put k 0 (cond (eqb (c.reg 20) 0) 0 (c.reg 19 / c.reg 20)))
+    (cond (eqb w 0x9b14cc00) (M.put k 0 ((c.reg 19 + M.D - ((c.reg 0 * c.reg 20) % M.D)) % M.D))
+    (cond (eqb w 0x54ffff83) (cond (c.high || c.equal) k (M.jump c (c.pc - 16)))
+    (cond (eqb w 0xf100129f) (flags k (c.reg 20) 4)
+    (cond (eqb w 0xd61f0220) (M.jump c (c.reg 17))
+    (cond (eqb w 0xf8e00020)
+        (let old = c.ram (c.reg 1) in
+         M.put (M.store k (c.reg 1) ((old + c.reg 0) % M.D)) 0 old)
+        (M.execute k c.pc w)))))))))
+
+abbrev drive : ℕ → M.CPU → M.CPU
+drive zero c = c
+drive (suc n) c = elim c.status [
+  | M.live ↦ drive n (workStep c)
+  | _ ↦ c
+]
+
+-- One disjoint initialized region, an enabled LSE flag and resolved PLT.
+abbrev ready : M.CPU
+ready =
+    let c = dispatching 0 counter in
+    let c = M.store c got_pthread_mutex_lock 0x889d0 in
+    let c = M.store c got_pthread_mutex_unlock 0x8a554 in
+    let c = M.store c (0x880000 + AT.site7.flag) 1 in
+    let c = M.store c addr_live 0x640000 in
+    M.store (M.store c 0x640000 counter) 0x640008 520
+
+abbrev requested : M.CPU
+requested = drive 100 ready
+abbrev acquiring : M.CPU
+acquiring = drive 15 requested
+abbrev pending : M.CPU
+pending = drive 31 (back acquiring 0)
+
+pub arguments : At requested opPC × (requested.reg 0 ≡ counter) × (requested.reg 1 ≡ 8)
+    × (requested.reg 2 ≡ 1) × At acquiring 0x889d0 × (acquiring.reg 0 ≡ addr_mutex)
+    × At pending (helperPC + 16) × (pending.reg 0 ≡ 1) × (pending.reg 1 ≡ counter)
+    × (workFetch pending.pc ≡ GA.word AT.site7) × (GA.word AT.site7 ≡ 0xf8e00020)
+arguments = ((refl, refl), refl, refl, refl, (refl, refl), refl,
+    (refl, refl), refl, refl, refl, refl)
+
+-- Supply the event's old value at the RMW boundary. Run through the
+-- complete post-call body, wrapper and register restoration.
+mod _ (old : ℕ) where
+  abbrev changed : M.CPU
+  changed = workStep (M.store pending counter old)
+  abbrev releasing : M.CPU
+  releasing = drive 10 changed
+  abbrev done : M.CPU
+  done = drive 23 (back releasing 0)
+  abbrev exit_worker : M.CPU
+  exit_worker = run 6 done
+
+  pub effects : (changed.ram counter ≡ (old + 1) % M.D) × (changed.reg 0 ≡ old)
+      × At releasing 0x8a554 × (releasing.reg 0 ≡ addr_mutex)
+      × At done (callbackPC + 24) × (done.reg 0 ≡ old)
+      × At exit_worker 0x857bc × (exit_worker.reg 0 ≡ 0) × (exit_worker.ram result ≡ old)
+      × (exit_worker.reg 31 ≡ (entered 0 counter).reg 31)
+      × (exit_worker.reg 19 ≡ (entered 0 counter).reg 19)
+      × (exit_worker.reg 29 ≡ (entered 0 counter).reg 29)
+  effects = (refl, refl, (refl, refl), refl, (refl, refl), refl, (refl, refl),
+      refl, refl, refl, refl, refl)
+
+  abbrev collected : List L.Reply → L.Reply → M.CPU
+  collected es last =
+      let c = G.Shared.job_state (exit_worker.ram result) es last in
+      finished 0 counter (c.reg 0) (c.ram result)
+
+  pub full_worker : (es : List L.Reply) (last : L.Reply) →
+      At (collected es last) J.back × ((collected es last).reg 0 ≡ old)
+  full_worker es last =
+      let ok = G.job (exit_worker.ram result) es last in
+      let moves : collected es last ≡ finished 0 counter 0 old =
+          λ i. finished 0 counter (ok.0.2 i) ((ok.1 ∙ effects.8) i) in
+      let end = release 0 counter old in
+      subst (λ c. At c J.back × (c.reg 0 ≡ old)) (sym moves) (end.2, end.4)
+
+mod _ (t : GA.Trace AT.sites) (g : Rel.Arm (GA.program t))
+    (n : ℕ) (f : ℕ → ℕ) (chain : GA.Chain t n f) where
+  pub returned_index : (i : ℕ) → i < n → (es : List L.Reply) (last : L.Reply)
+      → (collected (t.old (f (suc i))) es last).reg 0 ≡ i
+  returned_index i h es last =
+      (full_worker (t.old (f (suc i))) es last).1 ∙ AT.old t g n f chain i h
+
+  pub final_read : (r : ℕ) → let p = GA.program t in
+      Rel.Read p r → p.loc (f n) ≡ p.loc r → Rel.Ext p r (f n)
+      → Laws.Relay p (Rel.W (f n)) (Rel.R r)
+      → ((k : ℕ) → Rel.Co p (f n) k → ⊥)
+      → t.old r ≡ n
+  final_read r read loc ext relay stop =
+      Laws.delivered (GA.program t) g (f n) r (chain.valid n omega) read loc ext relay stop
+        ∙ AT.total t g n f chain

@@ -1,0 +1,144 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Unbounded schedules. A kill freezes a prefix without erasing past events.
+-- Weak fairness only asks that a continuously enabled thread or pending write gets a turn.
+-- No bound on delays, count of retries, or propagation deadline is assumed.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+use A64Threads.Machine as M
+from A64Threads.Graph use Graph, Node, Valid, Edge, selected, Agent, enabled
+from RattleThreadFair.Observation use Outcome
+from native.Bool use eqb, eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-true_iff
+from native.Nat use add-suc, add-zero, le_dest
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Run : Type 0 where
+  pub choice : ℕ → M.Action
+  pub freezes : (i j : ℕ) → i ≤ j → choice i ≡ M.kill → choice j ≡ M.kill
+
+abbrev pub Alive : Run → Type 0
+Alive r = (t : ℕ) → r.choice t ≡ M.kill → ⊥
+
+mod _ (code : List ℕ) (result : Outcome) (r : Run) where
+  abbrev pub state : ℕ → M.State
+  state zero = M.initial
+  state (suc t) = M.step code result (state t) (r.choice t)
+
+  pub data Eventually (who : Agent) : ℕ → Type 0 where
+    disabled : (t : ℕ) → enabled (state t) who ≡ false → Eventually who t
+    served : (t : ℕ) → selected (r.choice t) who ≡ true → Eventually who t
+    killed : (t : ℕ) → r.choice t ≡ M.kill → Eventually who t
+    later : (t : ℕ) → Eventually who (suc t) → Eventually who t
+
+  abbrev pub Fair : Type 0
+  Fair = (who : Agent) (t : ℕ) → Eventually who t
+
+-- The invariant is indexed by the actual scheduler choices. The unfolding
+-- of watch is never used as a substitute for the machine's state function.
+mod _ {code : List ℕ} {k : ℕ} {result : Outcome} (g : Graph code k result) (r : Run) where
+  abbrev visit : ℕ → g.Id
+  visit zero = g.root
+  visit (suc t) = (g.advance (visit t) (r.choice t)).0
+
+  abbrev pub watch : ℕ → Node
+  watch t = g.row (visit t)
+
+  abbrev edge : (t : ℕ) → Edge code result (watch t) (r.choice t) (watch (suc t))
+  edge t = (g.advance (visit t) (r.choice t)).1
+
+  pub same : (t : ℕ) → state code result r t ≡ (watch t).machine
+  same zero = sym g.start
+  same (suc t) = ap (λ s. M.step code result s (r.choice t)) (same t) ∙ (edge t).step
+
+  pub holds : (t : ℕ) → Valid code k result (watch t)
+  holds t = g.valid (visit t)
+
+  abbrev pub phase : ℕ → ℕ
+  phase t = M.level (watch t).machine
+
+  increases : (t : ℕ) → phase t ≤ phase (suc t)
+  increases t = (leb-eq-true_iff _ _).0 (edge t).order
+
+  forward : (i n : ℕ) → phase i ≤ phase (i + n)
+  forward i zero = subst (λ j. phase i ≤ phase j) (sym (add-zero i)) (omega)
+  forward i (suc n) = subst (λ j. phase i ≤ phase j) (sym (add-suc i n))
+      (omega only (forward i n, increases (i + n)))
+
+  pub monotone : (i j : ℕ) → i ≤ j → phase i ≤ phase j
+  monotone i j le =
+      let (n, eq) = le_dest le in
+      subst (λ t. phase i ≤ phase t) eq (forward i n)
+
+  abbrev gas : ℕ → ℕ
+  gas t = (watch t).fuel
+
+  abbrev Done : Type 0
+  Done = (u : ℕ) × 3 ≤ phase u
+
+  finished : (t : ℕ) → M.running (watch t).machine ≡ false → Done
+  finished t h =
+      let eq = (eqb-eq-true_iff (phase t) 3).0
+          (sym (ap (λ b. cond b true (eqb (phase t) 3)) h) ∙ (holds t).finished) in
+      (t, omega only eq)
+
+  abbrev Progress : ℕ → Type 0
+  Progress t = Done ⊎ ((u : ℕ) × gas u < gas t)
+
+  ready : (t : ℕ) → M.running (watch t).machine ≡ true
+      → enabled (state code result r t) (watch t).focus ≡ true
+  ready t h =
+      let chosen = enabled (watch t).machine (watch t).focus in
+      ap (λ s. enabled s (watch t).focus) (same t)
+        ∙ sym (ap (λ b. cond b chosen true) h) ∙ (holds t).enabled
+
+  cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+  cases true = inl refl
+  cases false = inr refl
+
+  mod _ (alive : Alive r) where
+    -- Even a spurious return followed by another WAIT can only keep
+    -- the cost fixed if it leaves the same indicated side runnable.
+    descend : {who : Agent} {t : ℕ} → Eventually code result r who t
+        → who ≡ (watch t).focus → Progress t
+    descend (disabled t off_duty) who = elim (cases (M.running (watch t).machine)) [
+      | inl on ↦ absurd (false≢true
+          (sym off_duty ∙ ap (enabled (state code result r t)) who ∙ ready t on))
+      | inr off ↦ inl (finished t off)
+    ]
+    descend (killed t h) _ = absurd (alive t h)
+    descend (served t chosen) who = elim (edge t).decrease [
+      | inl lt ↦ inr (suc t, (ltb-eq-true_iff _ _).0 lt)
+      | inr other ↦ elim other [
+          | inl off ↦ inl (finished t off)
+          | inr kept ↦ absurd (false≢true
+              (sym kept.2 ∙ sym (ap (selected (r.choice t)) who) ∙ chosen))
+        ]
+    ]
+    descend (later t tail) who = elim (edge t).decrease [
+      | inl lt ↦ inr (suc t, (ltb-eq-true_iff _ _).0 lt)
+      | inr other ↦ elim other [
+          | inl off ↦ inl (finished t off)
+          | inr kept ↦ elim (descend tail (who ∙ sym kept.1)) [
+              | inl done ↦ inl done
+              | inr less ↦ inr (less.0, omega only (less.1, kept.0))
+            ]
+        ]
+    ]
+
+    mod _ (fair : Fair code result r) where
+      progress : (t : ℕ) → Progress t
+      progress t = descend (fair (watch t).focus t) refl
+
+      terminate : (n t : ℕ) → gas t ≤ n → Done
+      terminate zero t le = elim (progress t) [
+        | inl done ↦ done
+        | inr less ↦ absurd (omega only (less.1, le))
+      ]
+      terminate (suc n) t le = elim (progress t) [
+        | inl done ↦ done
+        | inr less ↦ terminate n less.0 (omega only (less.1, le))
+      ]
+
+      pub eventual : (u : ℕ) × 3 ≤ phase u
+      eventual = terminate (gas 0) 0 omega

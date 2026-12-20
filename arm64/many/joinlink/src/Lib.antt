@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- API projection of ManyJoin. An extra cleanup stage charges the actual
+-- unmap in the ledger, even if execution pauses before returning.
+pub mod Unmap
+pub mod Timeline
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+use ManyJoin as J
+from RattleArmProof.Fair use MayShow
+from RattleBehavior.Behavior use Explanation, HangingCalls, exited
+from RattleBehavior.Budget use unmappings
+from RattleDenotation.Platform use Event, map_refused, spawn_refused
+from RattleGuarantees.Guarantee use main_call
+from RattleMachine.Machine use MayEnd, returned
+use RattleManyFair as F
+use RattleManyFair.Bridge as B
+use RattleManyFair.Observation as O
+from RattleManyMir.Program use a_byte, program_at
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub events : O.Outcome → List Event
+events O.refused = [ map_refused 4096 ]
+events (O.denied _) = [ spawn_refused 0 ]
+events O.success = []
+
+abbrev pub grants : ℕ → O.Outcome → ℕ
+grants _ O.refused = 0
+grants _ (O.denied i) = i
+grants n O.success = n
+
+pub record Refinement (n rc : ℕ) (p : J.Pool) : Type 0 where
+  pub audit : J.Complete n rc p
+  pub result : O.Outcome
+  pub possible : O.admissible n result
+  pub workers : p.made ≡ grants n result
+  pub status : O.value result ≡ rc
+  pub path : MayEnd (program_at n) (main_call 2) (returned (a_byte rc)) (events result)
+  pub projected : MayShow (B.src n) (O.final n result)
+  pub actual : MayShow (B.src n) (Timeline.terminal n result)
+  pub exit_status : (Timeline.terminal n result).status ≡ exited rc
+  pub releases : (Timeline.terminal n result).ledger.asked unmappings
+      ≡ cond (Timeline.allocated result) 1 0
+  pub prefix : (r : Timeline.Timeline n result) (t : ℕ)
+      → MayShow (B.src n) (Timeline.observe n result r t)
+  pub explains : (r : Timeline.Timeline n result) (hang : HangingCalls)
+      → Explanation (B.src n) hang (Timeline.observe n result r)
+
+mod _ (n : ℕ) where
+  status : (result : O.Outcome) → (Timeline.terminal n result).status ≡ exited (O.value result)
+  status O.refused = refl
+  status (O.denied _) = refl
+  status O.success = refl
+
+  path : (result : O.Outcome) → B.Witness n result
+      → MayEnd (program_at n) (main_call 2) (returned (a_byte (O.value result))) (events result)
+  path O.refused w = w.path
+  path (O.denied _) w = w.path
+  path O.success w = w.path
+
+  mod _ (positive : 0 < n) (small : n < J.limit) (rc : ℕ) (p : J.Pool) where
+    match : J.Complete n rc p
+        → (result : O.Outcome) → O.admissible n result → p.made ≡ grants n result
+        → O.value result ≡ rc → Refinement n rc p
+    match audited result allowed made same =
+        let stop = O.stop n result in
+        let run = Timeline.example n result in
+        let witness = F.witness n positive result allowed in
+        record {
+          audit = audited;
+          result = result;
+          possible = allowed;
+          workers = made;
+          status = same;
+          path = subst (λ code. MayEnd (program_at n) (main_call 2)
+              (returned (a_byte code)) (events result)) same (path result witness);
+          projected = subst (MayShow (B.src n)) (B.done n result stop omega)
+              (B.may_show n result witness stop);
+          actual = subst (MayShow (B.src n)) (Timeline.at_exit n result run stop omega)
+              (Timeline.shown n result run positive allowed stop);
+          exit_status = status result ∙ ap exited same;
+          releases = Timeline.count n result;
+          prefix = λ r. Timeline.shown n result r positive allowed;
+          explains = λ r. Timeline.explains n result r positive allowed;
+        }
+
+    pub refine : J.Exit n rc p → Refinement n rc p
+    refine history =
+        let audited = J.audit n small rc p history in
+        elim audited.result [
+          | inl (same, empty) ↦ match audited O.refused tt (ap J.Pool.made empty) (sym same)
+          | inr (inl (same, early)) ↦ match audited (O.denied p.made) early refl (sym same)
+          | inr (inr (same, all)) ↦ match audited O.success tt all (sym same)
+        ]
+
+pub simultaneous : Refinement 2 42 J.two
+simultaneous = refine 2 omega omega 42 J.two J.raced
+
+pub late_refusal : Refinement 3 2 J.two
+late_refusal = refine 3 omega omega 2 J.two J.partial
+
+pub no_map : Refinement 3 1 J.empty
+no_map = refine 3 omega omega 1 J.empty J.no_page

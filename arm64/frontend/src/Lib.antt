@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Experimental Linux/AArch64 target for freestanding scalar functions.
+-- This is layout information, not a verified model of Arm instructions.
+from Prim.Native.String use String, ◌++◌
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌/◌
+from native.Bool use ltb
+from native.List use get_or
+use RattleLanguage.Syntax as M
+from RattleReference.Encoding.BuiltIn use of_code
+from RattleReference.Prelude use map
+from RattleLanguage.Target use Target, bits64, little_endian, x86_64
+from RattleTypeCheck.Scalars use on_target
+from RattleLanguage.Layout.Scalars use bool_layout, int_layout
+from RattleReference.Names.Crates use Crate
+from RattleReference.Program.Crates use compile_crate_for, main_id
+from RattleReference.Program.Linking use Compiled, no_crates
+from RattleReference.Prelude use
+    List, Outcome, Result, Text, accepted, refused, false, true, pure, text, [], ◌>>=◌, ◌∷◌, ℕ
+from RattleReference.Encoding.BuiltIn use Definition
+from std.Path use refl, ◌≡◌
+
+abbrev pub arm64 : Target
+arm64 = record {
+  pointer_size = bits64;
+  pointer_align = 8;
+  int_max_align = 16;
+  are_powers = (3, 4, refl, refl);
+  endianness = little_endian;
+  max_atomic_size = 8;
+  has_fetch = λ _ _. false;
+  page_size = 4096;
+  has_system_calls = false;
+  has_mapping = false;
+  has_threads = false;
+  has_thread_locals = false;
+}
+
+-- The upstream reference still resolves some scalar constants and tags
+-- against x86_64. Prove the shared scalar facts rather than assuming them.
+-- Nothing here asserts equivalence of ISA, ABI, memory model or programs.
+pub resolve_compatible : (ty : M.Ty) → on_target arm64 ty ≡ on_target x86_64 ty
+resolve_compatible _ = refl
+
+pub int_compatible : (kind : M.IntTy) → int_layout arm64 kind ≡ int_layout x86_64 kind
+int_compatible _ = refl
+
+pub bool_compatible : bool_layout arm64 ≡ bool_layout x86_64
+bool_compatible = refl
+
+abbrev pub frontend : Text → Result Compiled
+frontend source =
+    let initial = no_crates (record { max_type_depth = 128 })
+        (record { search_depth = 128; max_macro_depth = 128 }) in
+    let input : Crate = record {
+      name = text "app";
+      dependencies = [];
+      files = [ ([], source) ];
+    } in
+    let bare : Crate = record { name = text "core"; dependencies = []; files = [ ([], text "") ] } in
+    compile_crate_for arm64 initial bare >>= λ env. compile_crate_for arm64 env input
+
+abbrev pub lower : Text → Outcome (ℕ × List Definition)
+lower source = elim ((frontend source >>= λ program. main_id program >>= λ entry.
+    pure (entry, program.definitions)) tt) [
+    | accepted (answer, _) ↦ accepted answer
+    | refused why ↦ refused why
+  ]
+
+-- Serialize a deliberately small set of MIR constructors. A missing case emits a
+-- rejection marker, never a default instruction. No source text enters assembly.
+abbrev digit : ℕ → String
+digit n = get_or [ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" ] (n % 10) ""
+
+abbrev digits : ℕ → ℕ → String
+digits zero _ = "!number"
+digits (suc budget) n = elim (ltb n 10) [
+  | true ↦ digit n
+  | false ↦ digits budget (n / 10) ++ digit n
+]
+
+abbrev dec : ℕ → String
+dec = digits 32
+
+abbrev words : List String → String
+words [] = ""
+words (h ∷ t) = h ++ (" " ++ words t)
+
+abbrev group : List String → String
+group xs = "( " ++ (words xs ++ ")")
+
+abbrev ty : M.Ty → String
+ty M.unit = "unit"
+ty M.bool = "bool"
+ty (M.int M.u8) = "u8"
+ty (M.int M.u16) = "u16"
+ty (M.int M.u32) = "u32"
+ty M.non_null = "slot"
+ty M.raw_pointer = "raw"
+ty M.usize = "word"
+-- Loops can reserve a local for a never-returning branch. Its number
+-- must survive, but reading, writing or passing it is forbidden.
+ty (M.generic _) = "opaque"
+ty _ = "!type"
+
+abbrev operand : M.Operand → String
+operand (M.copy i) = group [ "copy", dec i ]
+operand (M.constant t n) = group [ "const", ty t, dec n ]
+
+abbrev binary : M.BinaryOp → String
+binary (M.add M.strict) = "add"
+binary (M.sub M.strict) = "sub"
+binary (M.mul M.strict) = "mul"
+binary (M.div M.strict) = "div"
+binary (M.rem M.strict) = "rem"
+binary (M.shl M.strict) = "shl"
+binary (M.shr M.strict) = "shr"
+binary M.bit_and = "and"
+binary M.bit_or = "or"
+binary M.bit_xor = "xor"
+binary M.eq = "eq"
+binary M.ne = "ne"
+binary M.lt = "lt"
+binary M.le = "le"
+binary M.gt = "gt"
+binary M.ge = "ge"
+binary _ = "!operator"
+
+abbrev rhs : M.Rvalue → String
+rhs (M.operand x) = operand x
+rhs (M.binary op t x y) = group [ binary op, ty t, operand x, operand y ]
+rhs (M.unary M.not t x) = group [ "not", ty t, operand x ]
+rhs (M.cast a b x) = group [ "cast", ty a, ty b, operand x ]
+rhs (M.load (M.deref (M.copy i) t)) = group [ "load", dec i, ty t ]
+rhs _ = "!rvalue"
+
+abbrev body : M.Body → String
+body M.skip = ""
+body (M.seq (M.assign i x) rest) = words [ group [ "set", dec i, rhs x ], body rest ]
+body (M.seq (M.with_storage i t inner) rest) =
+    words [ group [ "storage", dec i, ty t, group [ body inner ] ], body rest ]
+body (M.seq (M.store (M.deref (M.copy i) t) x) rest) =
+    words [ group [ "store", dec i, ty t, operand x ], body rest ]
+body (M.seq (M.return x) rest) = words [ group [ "ret", operand x ], body rest ]
+body (M.seq (M.block inner) rest) = words [ group [ "block", body inner ], body rest ]
+body (M.seq (M.loop inner) rest) = words [ group [ "loop", body inner ], body rest ]
+body (M.seq (M.exit i) rest) = words [ group [ "exit", dec i ], body rest ]
+body (M.seq (M.cond x when_true when_false) rest) =
+    words [ group [ "if", operand x, group [ body when_true ], group [ body when_false ] ], body rest ]
+body (M.seq (M.call i (M.function id []) args) rest) =
+    words [ group [ "call", dec i, dec id, group (map operand args) ], body rest ]
+body (M.seq (M.unreachable) rest) = words [ group [ "trap" ], body rest ]
+body _ = "!statement"
+
+abbrev definition : Definition → String
+definition (of_code id f) = elim f.generics.parameter_count [
+  | zero ↦ group [ "fn", dec id, group (map ty f.parameters), ty f.result, group (map ty f.variables), group [ body f.body ] ]
+  | _ ↦ "!generics"
+]
+definition _ = "!definition"
+
+abbrev pub emit : Text → Outcome String
+emit source = elim (lower source) [
+  | accepted (entry, defs) ↦ accepted (group [ "program", dec entry, group (map definition defs) ])
+  | refused why ↦ refused why
+]

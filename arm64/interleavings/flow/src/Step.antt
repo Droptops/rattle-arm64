@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Memory answers at every committed access in an unbounded schedule.
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌≤◌
+use RattleManyFair.Observation as O
+use ManyArm.Machine as M
+use ManyArm.Invariant as I
+use ManyArm.Rank as K
+use ManyArm.Schedule as S
+use ArmFlow.Packets as X
+from ManyArm.Machine use PC, Reader, State, Pool, poll, entry, fork, finish, stopped, compare, load, parked
+from std.Bool use cond, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Kind : Type 0 where
+  unchanged acquire atomic : Kind
+
+abbrev pub select : M.Action → PC → Pool → Kind
+select (M.issue M.parent) (poll load) _ = acquire
+select (M.issue M.add) pc p = cond (M.can pc p M.add) atomic unchanged
+select _ _ _ = unchanged
+
+abbrev pub Legal : Pool → Kind → ℕ → Type 0
+Legal _ unchanged _ = Unit
+Legal p acquire v = (b : X.Packet p.word) × (r : ℕ) × (p.word < X.width)
+    × X.Sample p.word b p.seen r × (v ≡ b.p.observed r)
+Legal p atomic v = (b : X.Packet (suc p.word)) × (suc p.word < X.width)
+    × (v ≡ b.p.observed (b.f (suc p.word)))
+
+pub prior : (p : Pool) (v : ℕ) → Legal p atomic v → v ≡ p.word
+prior p v (b, small, eq) =
+    eq ∙ b.legal.value (b.f (suc p.word)) (b.fetch p.word omega)
+      ∙ ap b.p.stored (X.previous (suc p.word) b p.word omega)
+      ∙ X.content (suc p.word) b small p.word omega
+
+abbrev pub update : Pool → Kind → ℕ → Pool
+update p unchanged _ = p
+update p acquire v = record p { seen = v }
+update p atomic v = record p { word = v }
+
+abbrev pub prep : State → Kind → ℕ → State
+prep s k v = record s { pool = update s.pool k v }
+
+abbrev pub kind : State → M.Action → Kind
+kind s a = select a s.pc s.pool
+
+pub record Run (n : ℕ) (o : O.Outcome) : Type 0 where
+  pub schedule : S.Run
+  pub state : ℕ → State
+  pub value : ℕ → ℕ
+  pub first : state 0 ≡ M.initial
+  pub events : (t : ℕ) → Legal (state t).pool (kind (state t) (schedule.choice t)) (value t)
+  pub next : (t : ℕ) → state (suc t) ≡ M.step n o
+      (prep (state t) (kind (state t) (schedule.choice t)) (value t)) (schedule.choice t)
+
+abbrev pub Shift : K.Job → K.Job → Type 0
+Shift x y = (y.fuel < x.fuel) ⊎ (x ≡ y)
+
+mod _ (n : ℕ) where
+  change : (m : Reader) (p : Pool) (w h x y : ℕ) → x ≤ y →
+      Shift (K.rank n (poll m) (record p { word = w; wakes = h; seen = x }))
+            (K.rank n (poll m) (record p { word = w; wakes = h; seen = y }))
+  change _ _ zero _ _ _ _ = inr refl
+  change _ _ (suc _) zero _ _ _ = inr refl
+  change _ _ (suc _) (suc _) zero zero _ = inr refl
+  change _ _ (suc _) (suc _) (suc _) zero h = absurd (omega only h)
+  change load _ (suc _) (suc _) zero (suc _) _ = inl omega
+  change load _ (suc _) (suc _) (suc _) (suc _) _ = inr refl
+  change compare _ (suc _) (suc _) zero (suc _) _ = inl omega
+  change compare _ (suc _) (suc _) (suc _) (suc _) _ = inr refl
+  change parked _ (suc _) (suc _) zero (suc _) _ = inl omega
+  change parked _ (suc _) (suc _) (suc _) (suc _) _ = inr refl
+
+  advance : (pc : PC) (p : Pool) (v : ℕ) → p.seen ≤ v
+      → Shift (K.rank n pc p) (K.rank n pc (record p { seen = v }))
+  advance entry _ _ _ = inr refl
+  advance fork _ _ _ = inr refl
+  advance (finish _) _ _ _ = inr refl
+  advance (stopped _) _ _ _ = inr refl
+  advance (poll m) p v le = change m p p.word p.wakes p.seen v le
+
+  mod _ (o : O.Outcome) (s : State) (ok : I.Good n o s) where
+    abbrev Valid : Kind → ℕ → Type 0
+    Valid k v = I.Good n o (prep s k v) × Shift (K.work n s) (K.work n (prep s k v))
+
+    pub correct : (k : Kind) (v : ℕ) → Legal s.pool k v → Valid k v
+    correct unchanged _ _ = (ok, inr refl)
+    correct atomic v e = subst (Valid atomic) (sym (prior s.pool v e)) (ok, inr refl)
+    correct acquire v (b, r, small, evidence, eq) =
+        let (lo, hi) = X.reads s.pool.word b s.pool.seen r ok.workers.reads small evidence in
+        let bound : v ≤ s.pool.word = omega only (eq, hi) in
+        (record { workers = record { exits = ok.workers.exits; signals = ok.workers.signals; writes = ok.workers.writes; reads = bound }; where_at = ok.where_at;
+          queue = ok.queue }, advance s.pc s.pool v (omega only (lo, eq)))
+
+combine : (x y z : K.Job) (a : M.Action) → Shift x y → K.Down y a z → K.Down x a z
+combine x y z a (inl h) (inl lt) = inl (omega only (h, lt))
+combine x y z a (inl h) (inr (eq, _)) = inl (omega only (h, ap (λ j. j.fuel) eq))
+combine x y z a (inr eq) down = subst (λ j. K.Down j a z) (sym eq) down
+
+mod _ (n : ℕ) (o : O.Outcome) (r : Run n o) where
+  abbrev pub ready : ℕ → State
+  ready t = prep (r.state t) (kind (r.state t) (r.schedule.choice t)) (r.value t)
+
+  mod _ (pos : 0 < n) (valid : O.admissible n o) (t : ℕ) (ok : I.Good n o (r.state t)) where
+    pub prepared : I.Good n o (ready t)
+    prepared = (correct n o (r.state t) ok _ _ (r.events t)).0
+
+    pub safe : I.SafeStep n o (r.state t) (r.state (suc t))
+    safe = subst (I.SafeStep n o (r.state t)) (sym (r.next t))
+        (I.preserve n o valid pos (ready t) prepared (r.schedule.choice t))
+
+    pub drops : M.live (r.state t).pc ≡ true
+        → K.Down (K.work n (r.state t)) (r.schedule.choice t) (K.work n (r.state (suc t)))
+    drops live =
+        let shift = (correct n o (r.state t) ok _ _ (r.events t)).1 in
+        let down = K.descend n o pos (ready t).pc (ready t).calls (ready t).pool prepared live (r.schedule.choice t) in
+        subst (λ s. K.Down (K.work n (r.state t)) (r.schedule.choice t) (K.work n s)) (sym (r.next t))
+            (combine (K.work n (r.state t)) (K.work n (ready t)) _ (r.schedule.choice t) shift down)

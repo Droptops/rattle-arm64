@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A full graph-annotated execution with two racing writers.
+-- The first read is stale, the comparison retries and the second
+-- skips to the second modification before either wake runs.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌
+use ManyArm.Machine as M
+use ManyArm.Schedule as S
+use ManyCoherence.Controls as E
+use ManySystem.Graph as G
+use RattleManyFair.Observation as O
+from std.Path use refl, ◌≡◌
+
+abbrev issue : ℕ → M.Agent
+issue zero = M.parent
+issue (suc zero) = M.parent
+issue (suc (suc zero)) = M.parent
+issue (suc (suc (suc zero))) = M.add
+issue (suc (suc (suc (suc zero)))) = M.parent
+issue (suc (suc (suc (suc (suc zero))))) = M.parent
+issue (suc (suc (suc (suc (suc (suc zero)))))) = M.add
+issue (suc (suc (suc (suc (suc (suc (suc zero))))))) = M.publish
+issue (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = M.publish
+issue (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) = M.parent
+issue (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) = M.parent
+issue (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _))))))))))) = M.parent
+
+pub never : (a : M.Agent) → M.issue a ≡ M.kill → ⊥
+never _ bad = cc only bad
+
+abbrev pub schedule : S.Run
+schedule = record {
+  choice = λ i. M.issue (issue i);
+  freezes = λ i _ _ bad. absurd (never (issue i) bad);
+}
+
+abbrev value : ℕ → ℕ
+value zero = 0
+value (suc _) = 2
+
+pub bounded : (i : ℕ) → i < 2 → value i ≤ 2
+bounded zero _ = omega
+bounded (suc _) _ = omega
+
+pub ordered : (i j : ℕ) → i < j → j < 2 → value i ≤ value j
+ordered zero _ _ _ = omega
+ordered (suc _) zero h _ = absurd (omega only h)
+ordered (suc _) (suc _) _ _ = omega
+
+abbrev pub input : G.Input 2
+input = record {
+  schedule = schedule; cutoff = 11; graph = E.linear 2 2 value;
+  shape = E.shape 2 2 value bounded ordered 2 omega omega;
+  requirements = E.relations 2 2 value bounded ordered;
+}
+
+coverage : (t : ℕ) → t < 11 → G.At 2 O.success input t
+coverage zero _ = tt
+coverage (suc zero) _ = tt
+coverage (suc (suc zero)) _ = tt
+coverage (suc (suc (suc zero))) _ = omega
+coverage (suc (suc (suc (suc zero)))) _ = (omega, refl)
+coverage (suc (suc (suc (suc (suc zero))))) _ = tt
+coverage (suc (suc (suc (suc (suc (suc zero)))))) _ = omega
+coverage (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = tt
+coverage (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = tt
+coverage (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = (omega, refl)
+coverage (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = tt
+coverage (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _))))))))))) bad = absurd (omega only bad)
+
+pub fits : G.Fits 2 O.success input
+fits = record { covers = coverage; all_writes = refl; all_reads = refl }
+
+abbrev pub race : G.Run 2 O.success
+race = record { input = input; fit = fits }
+
+abbrev cpu : ℕ → M.State
+cpu = G.state 2 O.success race
+
+pub outcome :
+    ((cpu 5).pc ≡ M.poll M.compare) × ((cpu 5).pool.word ≡ 1)
+    × ((cpu 6).pc ≡ M.poll M.load) × ((cpu 9).pool.word ≡ 2)
+    × ((cpu 9).pool.seen ≡ 2) × ((cpu 11).pool.wakes ≡ 0)
+    × ((cpu 11).pc ≡ M.stopped 42)
+outcome = (refl, refl, refl, refl, refl, refl, refl)

@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The two protocols have different cleanup ledgers. Compare only the
+-- termination status after matching the first resource refusal (if any).
+pub mod Graph
+pub mod Platform
+pub mod Race
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+use ManyArm.Image as E
+use ManyArm.Machine as M
+use ManyArm.Binding as Raw
+use ManyArm.Ready as Ready
+use ManyArm.Schedule as S
+use ManyArm.Observation as Obs
+use ManyDrain.Progress as Drain
+use ManyDrain.Link as Join
+use ManyDrain.Witness as Test
+use RattleManyFair.Observation as O
+use RattleArmProof.Backend as B
+use RattleBehavior.Behavior as R
+from RattleArmProof.Linux use defaults
+use RattleManyMir as Mir
+from std.Path use subst, ap, ◌≡◌, ◌∙◌
+
+abbrev pub Observed : (n : ℕ) (o : O.Outcome) → Graph.Run n o → ℕ → R.Snapshot
+Observed n o r t = (Platform.tick (Ready.initial n) o r t).snapshot
+
+abbrev pub Stable : (n : ℕ) (o : O.Outcome) → Graph.Run n o → Type 0
+Stable n o r = (u : ℕ) × ((t : ℕ) → u ≤ t → Observed n o r t ≡ O.final n o)
+
+pub record Agreement (n : ℕ) (j : Drain.Run n) : Type 0 where
+  pub joined : Join.Total n j
+  pub realizable : Ready.Exhibits n joined.refinement.result
+  pub same_status : (r : Graph.Run n joined.refinement.result)
+      → S.Fair n joined.refinement.result r.input.schedule
+      → S.Alive n joined.refinement.result r.input.schedule
+      → (u : ℕ) × ((t : ℕ) → u ≤ t →
+            (Observed n joined.refinement.result r t).status ≡ R.exited joined.terminal.status)
+
+pub record Certified (n : ℕ) : Type 0 where
+  pub crate : Raw.Certified n
+  pub proved : Platform.IsCompiledFrom n (E.emit n)
+  pub linked : B.IsCompiledFrom Platform.platform defaults (Mir.linked_at n) 2 (E.emit n)
+  pub every : (o : O.Outcome) → O.admissible n o → (r : Graph.Run n o)
+      → S.Fair n o r.input.schedule → S.Alive n o r.input.schedule → Stable n o r
+  pub exists_run : (o : O.Outcome) → O.admissible n o
+      → (r : Graph.Run n o) × S.Fair n o r.input.schedule × S.Alive n o r.input.schedule × Stable n o r
+  pub agree : (j : Drain.Run n) → Drain.Fair j → Agreement n j
+  pub mapped_out : Test.Example n 1 0
+  pub refused_at : (i : ℕ) → i < n → Test.Example n 2 i
+  pub all_joined : Test.Example n 42 n
+
+mod _ (n : ℕ) (pos : 0 < n) (small : n < 4294967296) where
+  pub terminal : (o : O.Outcome) → O.admissible n o → (r : Graph.Run n o)
+      → S.Fair n o r.input.schedule → S.Alive n o r.input.schedule → Stable n o r
+  terminal o valid r fair alive =
+      let (u, done) = Obs.terminal n pos o valid r.input.schedule fair alive in
+      (u, λ t h. ap (M.observe o) (Graph.projects n o r pos t) ∙ done t h)
+
+  pub agree : (j : Drain.Run n) → Drain.Fair j → Agreement n j
+  agree j fair =
+      let result = Join.total n pos small j fair in
+      let outcome = result.refinement.result in
+      let valid = result.refinement.possible in
+      record {
+        joined = result;
+        realizable = (Ready.ready n pos small).exhibits outcome valid;
+        same_status = λ r scheduled alive.
+          let (u, done) = terminal outcome valid r scheduled alive in
+          (u, λ t h. ap R.Snapshot.status (done t h) ∙ ap R.exited result.refinement.status);
+      }
+
+  pub linked : Certified n
+  linked =
+      let proof = Platform.compiled n pos small in
+      record {
+        crate = Raw.linked n pos small;
+        proved = proof;
+        linked = subst (λ p. B.IsCompiledFrom Platform.platform defaults p 2 (E.emit n))
+            (Mir.same_at n) proof;
+        every = terminal;
+        exists_run = λ o valid.
+            let r = Graph.embed n o small Ready.cycle in
+            let fair = Ready.fair n o in
+            let alive = Ready.alive n o in
+            (r, fair, alive, terminal o valid r fair alive);
+        agree = agree;
+        mapped_out = Test.no_page n pos small;
+        refused_at = Test.partial n pos small;
+        all_joined = Test.success n pos small;
+      }
+
+-- A nonempty prefix using LDADDAL and both parent reads, carried
+-- through this platform's state projection.
+pub competing : (t : ℕ) → Graph.state 2 O.success Race.race t ≡ S.state 2 O.success Race.schedule t
+competing = Graph.projects 2 O.success Race.race omega

@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Local graph witnesses for LDADDAL and LDAR. Other locations can be
+-- weakly ordered. No global serialization or bound on graph size.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌%◌, ◌<◌, ◌≤◌
+use GeneralMemory.Relations as A
+use GeneralMemory.Laws as L
+from native.Nat use mod-eq_of_lt
+from std.Bool use true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub width : ℕ
+width = 4294967296
+
+pub record Packet (writes : ℕ) : Type 0 where
+  pub p : A.Program
+  pub legal : A.Arm p
+  pub f : ℕ → ℕ
+  pub valid : (i : ℕ) → i ≤ writes → A.Write p (f i)
+  pub address : (i : ℕ) → i ≤ writes → p.loc (f i) ≡ p.loc (f 0)
+  pub rank : (i : ℕ) → i ≤ writes → p.rank (f i) ≡ i
+  pub start : p.stored (f 0) ≡ 0
+  pub fetch : (i : ℕ) → i < writes → A.Read p (f (suc i))
+  pub order : (i : ℕ) → i < writes →
+      (p.acquire (f (suc i)) ≡ true) × (p.release (f (suc i)) ≡ true)
+  pub effect : (i : ℕ) → i < writes →
+      p.stored (f (suc i)) ≡ (p.observed (f (suc i)) + 1) % width
+
+mod _ (w : ℕ) (b : Packet w) where
+  pub previous : (i : ℕ) → i < w → b.p.src (b.f (suc i)) ≡ b.f i
+  previous i lt =
+      let u = b.f (suc i) in
+      let v = b.p.src u in
+      let r = b.fetch i lt in
+      let h = b.valid (suc i) lt in
+      let (edge, gap) = L.immediate b.p b.legal u (r, h) in
+      let ok : i ≤ w = omega only lt in
+      let a = b.valid i ok in
+      let loc = b.address i ok ∙ sym (b.address (suc i) lt) in
+      let same = edge.2 ∙ sym loc in
+      let rank = b.rank i ok in
+      let next = b.rank (suc i) lt in
+      let cases : (b.p.rank v ≡ b.p.rank (b.f i)) ⊎ (b.p.rank v < b.p.rank (b.f i)) =
+            omega only (rank, next, edge.3) in
+      elim cases [
+        | inl eq ↦ b.legal.unique v (b.f i) edge.0 a same eq
+        | inr lesser ↦ absurd (gap (b.f i) (edge.0, a, same, lesser)
+            (a, h, loc, omega only (rank, next)))
+      ]
+
+  pub content : w < width → (i : ℕ) → i ≤ w → b.p.stored (b.f i) ≡ i
+  content _ zero _ = b.start
+  content bound (suc i) lt =
+      let y = b.f (suc i) in
+      let old = b.legal.value y (b.fetch i lt) ∙ ap b.p.stored (previous i lt)
+          ∙ content bound i (omega only lt) in
+      b.effect i lt ∙ ap (λ x. (x + 1) % width) old
+         ∙ mod-eq_of_lt (omega only (lt, bound))
+         ∙ last i
+    where
+      last : (x : ℕ) → x + 1 ≡ suc x
+      last x = omega
+
+  -- The floor is a progress token, never a required reads-from equality.
+  -- A strict positive floor must be justified by an external ob edge.
+  pub record Sample (floor r : ℕ) : Type 0 where
+    pub read : A.Read b.p r
+    pub acquire : b.p.acquire r ≡ true
+    pub same : b.p.loc r ≡ b.p.loc (b.f 0)
+    pub closed : (j : ℕ) → A.Write b.p j → b.p.loc j ≡ b.p.loc r → b.p.rank j ≤ w
+    pub edge : 0 < floor → A.Ext b.p r (b.f floor) × (b.legal.ob (A.W (b.f floor)) (A.R r) ≡ true)
+
+  pub reads : (floor r : ℕ) → floor ≤ w → w < width → Sample floor r
+      → (floor ≤ b.p.observed r) × (b.p.observed r ≤ w)
+  reads floor r low small packet =
+      let j = b.p.src r in
+      let a = b.legal.source r packet.read in
+      let loc = b.legal.location r packet.read in
+      let hi = packet.closed j a loc in
+      let k = b.p.rank j in
+      let eq = b.legal.unique j (b.f k) a (b.valid k hi)
+          (loc ∙ packet.same ∙ sym (b.address k hi)) (sym (b.rank k hi)) in
+      let v = b.legal.value r packet.read ∙ ap b.p.stored eq ∙ content small k hi in
+      let options : (floor ≡ 0) ⊎ (0 < floor) = omega in
+      let le : floor ≤ k = elim options [
+        | inl z ↦ omega only z
+        | inr pos ↦
+            let e = packet.edge pos in
+            let h = L.visible b.p b.legal (b.f floor) r (b.valid floor low) packet.read
+                (b.address floor low ∙ sym packet.same) e.0 e.1 in
+            omega only (h, b.rank floor low)
+      ] in
+      (omega only (le, v), omega only (hi, v))

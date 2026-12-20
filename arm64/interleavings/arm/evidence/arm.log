@@ -1,0 +1,25 @@
+Capture SHA256 142ef708818a4dd19a647c6f2cc3e478595fadbce5572095f0023abe6c47ed40
+ASUS-GX10 7.59, Rev: exported c5040e8b7de20a68d9e0ee67e950013d85c1747fd63983faf9ce830651cfef1b
+Graph inventory 90 programs 1014 executions
+Extracted edges {'po': 5184, 'rf': 4768, 'fr': 3308, 'co': 3476, 'ob': 29557, 'rmw': 1518}
+Tables 530 classification proposed {'serial': 979, 'weak': 35} source dde2af94060c7589b0aac876994bbc6c97c01545c4bc405c08047fc3a9d860d4
+/tmp/arm-events-8tf4su6q/src/Lib.antt: 1590 declaration(s) admitted, 0 rejected, 0 with holes
+/tmp/arm-events-8tf4su6q/antt-project.json: library `ArmExecutions`: 1 module(s), 1590 declaration(s) admitted, 0 not, with 30 module(s) of its dependencies (30 elaborated); native code enabled (nat: "native-extensions" in the project file): it answered in the checks of 2449 kernel item(s) of this library or of what it reaches; each task was allowed 500000000 steps (--step-limit; the default is 50000000)
+/tmp/arm-events-8tf4su6q/antt-project.json: 1 library checked together: 1 module(s), 1590 declaration(s) admitted, 0 not, in 1.87 s
+kernel: new
+kernel: proved
+checked: 7501 items
+native extensions enabled: nat; items that took an answer from native code: 3886
+PASS 1067 axiom-free roots in both kernels 1014 accepted projections {'serial': 979, 'weak': 35}
+PASS rejected tied write ranks
+PASS rejected missing external co
+PASS rejected out-of-range rf
+PASS rejected wrong read value
+PASS rejected wrong read address
+PASS rejected missing external rf
+PASS rejected missing RMW order
+PASS rejected missing external fr
+PASS rejected reflexive ob
+PASS rejected invented release-acquire ordering
+PASS rejected invented serial witness
+PASS 11 negative controls

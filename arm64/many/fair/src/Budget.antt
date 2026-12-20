@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A spawn adds one slot to the thread list. Other steps can change
+-- a thread, wake it or halt the process, but cannot add any slots.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from RattleArmProof.Linux use defaults
+from RattleBehavior.Behavior use MayAsk
+from RattleBehavior.Budget use Usage, asks, mapped_bytes, new_threads, usage, usage_after
+from RattleDenotation.Program use Program
+from RattleMachine.Fairness use Run, mover
+from RattleMachine.Machine use
+    State, Step, StepBy, calls_platform, cleans_up, exhausts, halted, halts, is_asleep,
+    misuses_platform, moves, pauses, performs, running, schedules, spawn_fails, spawns, violates,
+    wakes_up
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from RattleManyFair.Observation use asked
+from native.List use length, length-append, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub count : State → ℕ
+count (running threads _) = length threads
+count _ = 0
+
+preserves : (threads : List Thread) (id : ℕ) (next : Thread) (extra : ℕ)
+    → length (set threads id next) ≤ length threads + extra
+preserves threads id next _ = omega only (length-set threads id next)
+
+call_count :
+    (threads : List Thread) (id : ℕ) (next : Thread) (world : World) (stopped : State)
+    (exits : Bool) (extra : ℕ)
+    → count stopped ≡ 0
+    → count (cond exits stopped (running (set threads id next) world)) ≤ length threads + extra
+call_count _ _ _ _ _ true _ eq = omega only eq
+call_count threads id next _ _ false extra _ = preserves threads id next extra
+
+adds_one : (threads : List Thread) (id : ℕ) (next child : Thread)
+    → length (set threads id next ++ [ child ]) ≤ length threads + 1
+adds_one threads id next child =
+    omega only (length-set threads id next, length-append (set threads id next) [ child ])
+
+mod _ {p : Program} where
+  increase : {threads : List Thread} {w : World} {id : ℕ} {before : Thread} {after : State}
+      → StepBy p threads w id before after
+      → count after ≤ length threads + asks defaults before new_threads
+  increase {threads} {w} {id} (moves {after = next} _) = preserves threads id next _
+  increase (halts _ _ _) = omega
+  increase {threads} {w} {id} (performs _ _ _ _ _ _ _) = preserves threads id _ _
+  increase (violates _ _ _ _ _) = omega
+  increase {threads} {w} {id} (calls_platform _ _ _ _ _ call _ _) =
+      call_count threads id _ _ _ call.row.exits _ refl
+  increase (misuses_platform _ _ _ _ _ _) = omega
+  increase (exhausts _ _) = omega
+  increase {threads} {w} {id} (cleans_up _ _ _ _) = preserves threads id _ _
+  increase {threads} {w} {id} (spawns _ _ _) = adds_one threads id _ _
+  increase {threads} {w} {id} (spawn_fails _ _ _) = preserves threads id _ _
+
+  one_step : {a b : State} (s : Step p a b) (used : Usage)
+      → count a ≤ used new_threads + 1
+      → count b ≤ usage_after defaults (mover s) used new_threads + 1
+  one_step (pauses _) _ prior = prior
+  one_step (wakes_up _ _ _ _) _ prior = prior
+  one_step (schedules _ _ _ _ _ _ why) _ prior = omega only (prior, increase why)
+
+  pub bound : (run : Run p)
+      → count (run.state 0) ≡ 1
+      → (t : ℕ) → count (run.state t) ≤ usage defaults run t new_threads + 1
+  bound run one zero = omega only one
+  bound run one (suc t) = one_step (run.step t) (usage defaults run t) (bound run one t)
+
+abbrev pub next : State → Usage
+next (running (parent ∷ _) w) = λ r. cond (is_asleep w 0) 0 (asks defaults parent r)
+next _ = λ _. 0
+
+pub room : (s : State) (used : Usage) (i : ℕ)
+    → count s ≤ used new_threads + 1
+    → 4096 ≤ next s mapped_bytes
+    → i + 1 ≤ count s + next s new_threads
+    → MayAsk defaults s used (asked i)
+room (halted _ _) _ _ _ _ _ = tt
+room (running [] _) _ _ _ bad _ = absurd (omega only bad)
+room (running (parent ∷ rest) w) used i known bytes threads = elim [
+  | mapped_bytes ↦ omega only bytes
+  | new_threads ↦ omega only (known, threads)
+  | _ ↦ omega
+]

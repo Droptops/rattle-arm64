@@ -1,0 +1,174 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Witness a launch, a concrete fair schedule and all three allocator
+-- responses. This rules out conditional theorems with empty environments.
+use A64Threads.Certificate as C
+use A64Threads.Graph as G
+use A64Threads.Machine as M
+use A64Threads.Platform as P
+use A64Threads.Schedule as S
+use HeapArm.Platform as H
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+use RattleArmProof.Linux as L
+use RattleArmProof.Loader as ELF
+use RattleBehavior.Behavior as R
+use RattleThreadFair.Observation as O
+use RattleThreadMir as Mir
+from native.Bool use leb, leb-eq-true_iff
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Serve the reader, the writer and propagation, then repeat forever.
+abbrev next : G.Agent → G.Agent
+next (G.thread M.reader) = G.thread M.writer
+next (G.thread M.writer) = G.propagation
+next G.propagation = G.thread M.reader
+
+abbrev turn : ℕ → G.Agent
+turn zero = G.thread M.reader
+turn (suc t) = next (turn t)
+
+abbrev give : G.Agent → M.Action
+give (G.thread side) = M.issue side
+give G.propagation = M.publish
+
+pub not_kill : (a : G.Agent) → give a ≡ M.kill → ⊥
+not_kill (G.thread _) bad = cc only bad
+not_kill G.propagation bad = cc only bad
+
+abbrev pub round_robin : S.Run
+round_robin = record {
+  choice = λ t. give (turn t);
+  freezes = λ i _ _ stopped. absurd (not_kill (turn i) stopped);
+}
+
+pub alive : S.Alive round_robin
+alive t = not_kill (turn t)
+
+abbrev Chosen : G.Agent → G.Agent → Type 0
+Chosen now who = G.selected (give now) who ≡ true
+
+within_three :
+    (now who : G.Agent) → Chosen now who ⊎ Chosen (next now) who ⊎ Chosen (next (next now)) who
+within_three (G.thread M.reader) (G.thread M.reader) = inl refl
+within_three (G.thread M.reader) (G.thread M.writer) = inr (inl refl)
+within_three (G.thread M.reader) G.propagation = inr (inr refl)
+within_three (G.thread M.writer) (G.thread M.reader) = inr (inr refl)
+within_three (G.thread M.writer) (G.thread M.writer) = inl refl
+within_three (G.thread M.writer) G.propagation = inr (inl refl)
+within_three G.propagation (G.thread M.reader) = inr (inl refl)
+within_three G.propagation (G.thread M.writer) = inr (inr refl)
+within_three G.propagation G.propagation = inl refl
+
+pub fair : (code : List ℕ) (result : O.Outcome) → S.Fair code result round_robin
+fair code result who t = elim (within_three (turn t) who) [
+  | inl first ↦ S.served t first
+  | inr (inl second) ↦ S.later t (S.served (suc t) second)
+  | inr (inr third) ↦ S.later t (S.later (suc t) (S.served (suc (suc t)) third))
+]
+
+-- Choose an aligned example page below the image and away from the
+-- stack. Fall back to ENOMEM if another launch overlaps that page.
+abbrev no_page : H.Allocator
+no_page _ _ = H.deny 12 omega omega
+
+abbrev page :
+    (file : List ℕ) (l : ELF.Launch) (ok : Bool) → leb 0x201000 l.stack_lo ≡ ok → H.Reply file l
+page file l false _ = no_page file l
+page _ l true bound = H.grant 0x200000 (record {
+  aligned = refl;
+  nonzero = omega;
+  low_half = omega;
+  away_code = inl omega;
+  away_stack = inl ((leb-eq-true_iff 0x201000 l.stack_lo).0 bound);
+})
+
+abbrev allocate : H.Allocator
+allocate file l = page file l (leb 0x201000 l.stack_lo) refl
+
+abbrev pub policy : O.Outcome → P.Policy
+policy O.refused = record { mapping = no_page; clone = P.started 123 omega omega }
+policy O.denied = record { mapping = allocate; clone = P.refused 11 omega omega }
+policy O.success = record { mapping = allocate; clone = P.started 123 omega omega }
+
+pub answer :
+    (image : List ℕ) (result : O.Outcome) → P.answer (policy result) image ELF.example ≡ result
+answer _ O.refused = refl
+answer _ O.denied = refl
+answer _ O.success = refl
+
+abbrev pub host : P.Host
+host = record { loader = L.example_host; lse = true; private_futex = true; group_exit = true }
+
+abbrev pub example : List ℕ → List ℕ → P.Task
+example image code = P.begin host image code ELF.example
+
+abbrev actual : List ℕ → O.Outcome → O.Outcome
+actual image result = P.answer (policy result) image ELF.example
+
+abbrev terminal : ℕ → O.Outcome → R.Snapshot
+terminal k result = O.cloned result (R.exited (O.value_for k result))
+
+status_eq :
+    (k : ℕ) (result : O.Outcome) → (terminal k result).status ≡ R.exited (O.value_for k result)
+status_eq _ O.refused = refl
+status_eq _ O.denied = refl
+status_eq _ O.success = refl
+
+pub record Exhibits (image code : List ℕ) (k : ℕ) (result : O.Outcome) : Type 0 where
+  pub response : actual image result ≡ result
+  pub fair : S.Fair code (actual image result) round_robin
+  pub until : ℕ
+  pub settled : (t : ℕ)
+      → until ≤ t
+      → (P.tick (example image code) (actual image result) round_robin t).snapshot
+        ≡ terminal k result
+  pub returns :
+      (t : ℕ) × ((P.tick (example image code) (actual image result) round_robin t).snapshot.status
+        ≡ R.exited (O.value_for k result))
+
+pub exhibit : (image code : List ℕ) (k : ℕ)
+    → C.Invariant code k
+    → (result : O.Outcome) → Exhibits image code k result
+exhibit image code k g result =
+    let outcome = actual image result in
+    let shape = C.shape code k g outcome round_robin (fair code outcome) alive in
+    let settled : (t : ℕ)
+        → shape.until ≤ t
+        → (P.tick (example image code) outcome round_robin t).snapshot ≡ terminal k result =
+      λ t late. shape.after t late ∙ ap (terminal k) (answer image result) in
+    record {
+      response = answer image result;
+      fair = fair code outcome;
+      until = shape.until;
+      settled = settled;
+      returns =
+          (shape.until, ap (λ snap. snap.status) (settled shape.until omega) ∙ status_eq k result);
+    }
+
+pub record Ready (image code : List ℕ) (k : ℕ) : Type 0 where
+  pub verified_safe : R.IsSafe (C.source k)
+  pub proves : C.IsCompiledFrom k image
+  pub valid : ELF.valid image ELF.example ≡ true
+  pub available : P.available (C.source k) host ELF.example
+  pub starts : (hang : R.HangingCalls) → P.start host hang image ELF.example (example image code)
+  pub alive : S.Alive round_robin
+  pub answers : (result : O.Outcome) → Exhibits image code k result
+
+pub ready : (image code : List ℕ) (k : ℕ)
+    → ELF.Loaded image code
+    → ELF.valid image ELF.example ≡ true
+    → k < 256
+    → C.IsCompiledFrom k image
+    → C.Invariant code k
+    → Ready image code k
+ready image code k loaded valid small compiled g = record {
+  verified_safe = Mir.safe_at k small;
+  proves = compiled;
+  valid = valid;
+  available = ((refl, refl, refl), refl, refl, refl);
+  starts = λ _. (code, loaded.loads ELF.example valid, refl);
+  alive = alive;
+  answers = exhibit image code k g;
+}

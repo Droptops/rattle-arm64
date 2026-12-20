@@ -1,0 +1,14 @@
+fn main() -> u8 {
+    let p = rt_map_pages(1);
+    if p == 0 { return 1; }
+    rt_store(p, 1, 7);
+    let q = rt_remap_pages(p, 1, 2);
+    if q == 0 {
+        let old = rt_load(p, 1);
+        rt_unmap_pages(p, 1);
+        return old as u8;
+    }
+    let answer = rt_load(q, 1);
+    rt_unmap_pages(q, 2);
+    answer as u8
+}

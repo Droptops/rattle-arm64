@@ -1,0 +1,213 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from RattleStatementsTests.Links and RattleContractsTests.Effects.Quiet.
+abbrev triangle : M.Function
+triangle = @HELPER@
+
+abbrev main : M.Function
+main = @MAIN@
+
+abbrev pub defs : List Definition
+defs = [ of_code 2 triangle, of_code 3 main ]
+
+abbrev desc : FunctionContract
+desc = record {
+  id = 2;
+  is_confined = true;
+  Generics = Unit {1};
+  at_generics = λ _ _. record {
+    generic_args = [];
+    constraints = [];
+    callable = callable as_a_value 0 (λ _. []) (λ _. [ unsigned_source u8 ])
+      (λ _. unsigned_source u8) (Unit {0})
+      λ _ _. record {
+        requires = λ _ a. a ≡ @A@;
+        ensures = λ _ _ n. n ≡ @N@;
+        total_if = λ _ _. Unit {0};
+        allows = λ _ _. no_effects;
+      };
+  };
+}
+
+abbrev exact : Needs → Contract
+exact needs =
+    contract [ int_type u8 ] (int_type u8) (Unit {0})
+      (λ _. [ Value.int u8 (pos @A@) ])
+      (λ _. needs) (λ _. []) (λ _. ftrue) λ _ v. ftruth (v ≡ Value.int u8 (pos @N@))
+
+abbrev rows : GenericRows desc
+rows _ _ asked = OneRowEach (Unit {0}) λ _. row_of (exact asked.needs)
+
+abbrev imports : List Use
+imports = [ calls_rows lower_rank desc rows ]
+
+-- Each reachable loop head and its concrete store. The machine is still
+-- quantified over all legal stack placements and resource failures.
+@TABLE@
+
+abbrev byte : ℕ → Value
+byte n = Value.int u8 (pos n)
+
+test_round : (r : Round) → binary_value M.lt (byte (counter r)) (byte @A@) ≡ some (Value.bool (more r))
+@TESTS@
+
+advance : (r : Round) → more r ≡ true →
+    (binary_value (M.add M.strict) (byte (counter r)) (byte 1) ≡ some (byte (counter (next r))))
+    × (binary_value (M.add M.strict) (byte (accumulated r)) (byte (counter (next r)))
+      ≡ some (byte (accumulated (next r))))
+    × remaining (next r) < remaining r
+@ADVANCES@
+
+done : (r : Round) → more r ≡ false → byte (accumulated r) ≡ byte @N@
+done r@A@ _ = refl
+done _ impossible = absurd (false≢true (sym impossible))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  callee : RowsGoal [] triangle desc rows
+  callee _ B _ _ _ _ _ (row_for_index _) =
+      as_asked (λ _. refl)
+        (implementing triangle [] (exact (needs_for B.wanted (own_floor B))) nothing_known
+          refl refl λ _ _ _ _ _. do
+            n ← reserving "n" "an" refl
+            storing "n" refl itself
+            i ← reserving "i" "ai" refl
+            _ ← reserving "tmp" "atmp" refl
+            assigning refl
+            storing "tmp" refl itself
+            loading _ _ "tmp" refl itself
+            storing "i" refl itself
+            releasing "tmp" "atmp" refl (mono (points_room _ _ _) itself)
+            s ← reserving "s" "as" refl
+            _ ← reserving "tmp" "atmp" refl
+            assigning refl
+            storing "tmp" refl itself
+            loading _ _ "tmp" refl itself
+            storing "s" refl itself
+            releasing "tmp" "atmp" refl (mono (points_room _ _ _) itself)
+            _ ← reserving "outer" "aouter" refl
+            r ← looping
+              (record {
+                Ghost = Round;
+                locals = λ _. [];
+                holds = λ g. points (int_type u8) full_share i (byte (counter g))
+                    ∗ points (int_type u8) full_share s (byte (accumulated g));
+                size = remaining;
+              })
+              r0 [ "i", "s" ] "pair" refl itself
+            have [ "pair" ] [ "i", "s" ] itself
+            _ ← reserving "tmp" "atmp" refl
+            loading _ _ "i" refl itself
+            storing "tmp" refl itself
+            loading _ _ "n" refl itself
+            loading _ _ "tmp" refl itself
+            computing refl (test_round r)
+            releasing "tmp" "atmp" refl (mono (points_room _ _ _) itself)
+            stopped ← branching refl λ again. do
+              let step = advance r again
+              _ ← reserving "inner" "ainner" refl
+              _ ← reserving "rhs" "arhs" refl
+              _ ← reserving "tmp" "atmp" refl
+              loading _ _ "i" refl itself
+              storing "tmp" refl itself
+              assigning refl
+              loading _ _ "tmp" refl itself
+              computing refl step.0
+              releasing "tmp" "atmp" refl (mono (points_room _ _ _) itself)
+              storing "rhs" refl itself
+              loading _ _ "rhs" refl itself
+              storing "i" refl (points_room _ _ _)
+              assigning refl
+              releasing "rhs" "arhs" refl (mono (points_room _ _ _) itself)
+              storing "inner" refl itself
+              releasing "inner" "ainner" refl (mono (points_room _ _ _) itself)
+              _ ← reserving "inner" "ainner" refl
+              _ ← reserving "rhs" "arhs" refl
+              _ ← reserving "tmp" "atmp" refl
+              loading _ _ "s" refl itself
+              storing "tmp" refl itself
+              loading _ _ "i" refl itself
+              loading _ _ "tmp" refl itself
+              computing refl step.1
+              releasing "tmp" "atmp" refl (mono (points_room _ _ _) itself)
+              storing "rhs" refl itself
+              loading _ _ "rhs" refl itself
+              storing "s" refl (points_room _ _ _)
+              assigning refl
+              releasing "rhs" "arhs" refl (mono (points_room _ _ _) itself)
+              storing "inner" refl itself
+              releasing "inner" "ainner" refl (mono (points_room _ _ _) itself)
+              assigning refl
+              assigning refl
+              repeating (next r) [ "i", "s" ] refl itself itself step.2
+            assigning refl
+            assigning refl
+            storing "outer" refl itself
+            releasing "outer" "aouter" refl (mono (points_room _ _ _) itself)
+            loading _ _ "s" refl itself
+            releasing "s" "as" refl (mono (points_room _ _ _) itself)
+            releasing "i" "ai" refl (mono (points_room _ _ _) itself)
+            releasing "n" "an" refl (mono (points_room _ _ _) itself)
+            assigning refl
+            returning refl
+            leaving [] refl (give (done r stopped)))
+
+  caller : Goal imports main (main_function (spec 3 @N@) 0) none
+  caller G B g uses _ _ =
+      implementing main [] (goal_contract (main_function (spec 3 @N@) 0) none B g)
+        nothing_known refl refl λ _ τ t _ offers. do
+          p ← reserving "a" "pa" refl
+          assigning refl
+          storing "a" refl itself
+          loading _ _ "a" refl itself
+          let floor = at_height B B.witnesses.during B.witnesses.level
+          let may = covers_height B B.witnesses.during 1
+          let row =
+              row_declared G desc rows lower_rank tt B.wanted (floor 0) (floor 1) uses.0
+                (same_floor (floor 1)) tt tt (row_for_index tt)
+          v ← invoking τ t row tt ⦃calm = may_enter_at B.wanted (own_floor B) _ t offers⦄ [] "post"
+                refl ⊑_static (may.offers t offers) may.fold itself
+          found ← obtain "post" itself
+          rewriting 4 refl found
+          releasing "a" "pa" refl (mono (points_room _ _ _) itself)
+          assigning refl
+          returning refl
+          leaving [] refl (
+              choosing _ (number @N@) (
+                add_emp
+                ⨾ mono (scalar_in ⦃B = G.runtime.builtins⦄ (Ty.int u8) (Value.int u8 (pos @N@)))
+                    (observed_always λ _. record { lower = refl })))
+
+abbrev contents : Contents
+contents = record no_contents { functions = (code defs).functions; types = (code defs).types }
+
+abbrev proof : CrateProofs
+proof = record {
+  functions = [
+    with_rank 0 1 (by_rows [] triangle desc rows λ R S. callee ⦃R = R⦄ ⦃S = S⦄),
+    with_rank 1 0 (by_goal imports main (main_function (spec 3 @N@) 0) none
+        λ R S. caller ⦃R = R⦄ ⦃S = S⦄) ];
+  more_specs = []; copies = []; statics = []; weakenings = []; laws = []; rules = []; height = 2;
+}
+
+app : CrateIsProved contents [] [ calls_function (main_function (spec 3 @N@) 0) ]
+app = crate_is_proved _ _ _ proof refl
+
+-- Check the upstream link obligations directly, including per-kind ids.
+correct : ProgramIsCorrect no_loader.launcher host [ code defs ] (spec 3 @N@)
+correct = record {
+  correct = linked_is_correct host known [ code defs ] [ as_linked app ] (spec 3 @N@) 0 (record {
+    same_code = refl;
+    exported = ((inl refl, tt), (tt, tt));
+    distinct = refl;
+    no_clash = refl;
+    foreign = meet_anywhere host (all_contents [ as_linked app ]) known.foreign refl;
+    loads = load_together no_loader (link arm64 limits linux_calls [ code defs ])
+      (λ _. omega) refl refl (λ _ _. tt);
+    values = λ _ _. refl;
+    zeros = refl;
+    statics = refl;
+  });
+}
+
+pub full_mir : Verified program.1 program.0 @N@
+full_mir = record { typed = well_typed.typed; loads = well_typed.loads; correct = correct.correct }
